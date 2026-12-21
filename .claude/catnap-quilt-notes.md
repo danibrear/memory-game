@@ -27,10 +27,15 @@ patches sharing the same rows or columns.
   before the patches are drawn, so a guess is checked against `solution`: right
   finds the cat, wrong costs a heart and leaves a red X. Both are permanent and
   survive Undo and Clear. Dani asked for this. Drag paints X's.
+- Sizes go down to 3×3 for Dani's daughter. Three cats can't fit a 3×3 without
+  touching, so corners are allowed there only (`mayTouch`). 4×4 has full rules
+  but just two cat layouts, so only the patches vary. Both are always easy.
 - 1, 2 or 3 hearts, picked on the start screen (default 3). At zero: try the
   same quilt again (can't set a best time) or get a new one.
 - Double-tapping a square a found cat already rules out does nothing.
-- Automatic crosses are worked out from the cats, never saved, so they lift when
+- Automatic crosses are only on easy; Dani wants medium and hard left to the
+  player. Hints then point out squares a found cat rules out first.
+- They are worked out from the cats, never saved, so they lift when
   a cat is picked up. The switch is in the gear dialog.
 - Hints are free, but best times only count without them.
 - Patches have a print as well as a color, for color-blind players.

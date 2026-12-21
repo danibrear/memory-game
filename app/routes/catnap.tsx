@@ -58,7 +58,9 @@ import {
   clashes,
   isSolved,
   MAX_SIZE,
+  mayTouch,
   MIN_SIZE,
+  MIN_SIZE_FOR_LEVELS,
   type Difficulty,
   type Puzzle,
 } from "~/games/catnap/puzzle";
@@ -104,7 +106,7 @@ interface Saved {
   difficulty: Difficulty;
   /** Wrong guesses allowed per quilt. */
   hearts: number;
-  /** Show crosses on every square a found cat rules out. */
+  /** On easy, show crosses on every square a found cat rules out. */
   autoCross: boolean;
   muted: boolean;
   solved: number;
@@ -189,17 +191,19 @@ function seamPath({ n, regions }: Puzzle): string {
   return d;
 }
 
-const HOW_TO = [
+const howTo = (n: number) => [
   "One cat is hiding in every row, every column and every color patch.",
-  "Cats like their space: no two can touch, not even at the corners.",
+  mayTouch(n)
+    ? "This quilt is so small that cats can snuggle up at the corners."
+    : "Cats like their space: no two can touch, not even at the corners.",
   "Tap to X out a square. Double-tap when you're sure a cat is there.",
   "A wrong guess costs a heart.",
 ];
 
-function Rules() {
+function Rules({ n }: { n: number }) {
   return (
     <ul className="cq-rules">
-      {HOW_TO.map((rule) => (
+      {howTo(n).map((rule) => (
         <li key={rule}>{rule}</li>
       ))}
     </ul>
@@ -229,7 +233,11 @@ export default function CatnapQuilt() {
   const [focusCell, setFocusCell] = useState(0);
   const [dealId, setDealId] = useState(0);
 
-  const { size, difficulty, autoCross } = save;
+  const { size } = save;
+  const hasLevels = size >= MIN_SIZE_FOR_LEVELS;
+  const difficulty = hasLevels ? save.difficulty : "easy";
+  /** Medium and hard leave every X to the player. */
+  const autoCross = save.autoCross && puzzle?.difficulty === "easy";
   const update = (patch: Partial<Saved>) => setSave((s) => ({ ...s, ...patch }));
 
   const boardRef = useRef<HTMLDivElement>(null);
@@ -440,7 +448,7 @@ export default function CatnapQuilt() {
   const askHint = () => {
     if (!puzzle) return;
     unlockAudio();
-    const next = getHint(puzzle, board);
+    const next = getHint(puzzle, board, autoCross);
     if (!next) return;
     if (!hint) setHints((h) => h + 1);
     setHint(next);
@@ -614,13 +622,23 @@ export default function CatnapQuilt() {
               {size}×{size}
               <span className="dg-label">{size} cats</span>
             </Stepper>
-            <ChoiceGroup
-              label="Difficulty"
-              options={DIFFICULTIES}
-              value={difficulty}
-              onChange={(d) => update({ difficulty: d })}
-            />
-            <span className="dg-caption">{DIFFICULTY_NOTES[difficulty]}</span>
+            {hasLevels ? (
+              <>
+                <ChoiceGroup
+                  label="Difficulty"
+                  options={DIFFICULTIES}
+                  value={difficulty}
+                  onChange={(d) => update({ difficulty: d })}
+                />
+                <span className="dg-caption">{DIFFICULTY_NOTES[difficulty]}</span>
+              </>
+            ) : (
+              <span className="dg-caption">
+                {mayTouch(size)
+                  ? "A tiny one for beginners. Cats can touch at the corners."
+                  : "A small one for beginners"}
+              </span>
+            )}
             <ChoiceGroup
               label="Hearts"
               options={HEARTS}
@@ -653,7 +671,7 @@ export default function CatnapQuilt() {
             </div>
           )}
           <Panel label="How to play">
-            <Rules />
+            <Rules n={size} />
           </Panel>
         </StartScreen>
       </GameShell>
@@ -913,18 +931,20 @@ export default function CatnapQuilt() {
         onClose={() => setSettingsOpen(false)}
         icon={faCat}
         title="How to play">
-        <Rules />
+        <Rules n={n} />
         <p className="cq-keys">
           On a keyboard: arrows to move, X to cross off, C to
           guess a cat.
         </p>
-        <FormControlLabel
-          className="cq-switch"
-          control={
-            <Switch checked={autoCross} onChange={(e) => update({ autoCross: e.target.checked })} />
-          }
-          label="Cross off squares for me when I find a cat"
-        />
+        {puzzle.difficulty === "easy" && (
+          <FormControlLabel
+            className="cq-switch"
+            control={
+              <Switch checked={save.autoCross} onChange={(e) => update({ autoCross: e.target.checked })} />
+            }
+            label="Cross off squares for me when I find a cat"
+          />
+        )}
         <FormControlLabel
           className="cq-switch"
           control={

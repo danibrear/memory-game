@@ -1,4 +1,4 @@
-import { nextStep, openCells, type Puzzle, type Step, type Unit } from "./puzzle";
+import { clashes, nextStep, openCells, type Puzzle, type Step, type Unit } from "./puzzle";
 
 /** What the player has put on a square. */
 export const EMPTY = 0;
@@ -63,8 +63,12 @@ export function explain(step: Step): string {
   }
 }
 
-/** Points out a slip if there is one, otherwise the easiest next deduction. */
-export function getHint(puzzle: Puzzle, board: Mark[]): Hint | null {
+/**
+ * Points out a slip if there is one, otherwise the easiest next deduction.
+ * `autoCross` says the board already shows what the found cats rule out; when it
+ * doesn't, the player has to draw those X's, so that comes first.
+ */
+export function getHint(puzzle: Puzzle, board: Mark[], autoCross = true): Hint | null {
   const answer = new Set(puzzle.solution);
   const cats = cellsWith(board, CAT);
   const crosses = cellsWith(board, CROSS);
@@ -79,6 +83,20 @@ export function getHint(puzzle: Puzzle, board: Mark[]): Hint | null {
     };
   }
   if (cats.length === puzzle.n) return null;
+
+  if (!autoCross) {
+    for (const cat of cats) {
+      const targets = board.flatMap((m, i) => (m === EMPTY && clashes(puzzle, cat, i) ? [i] : []));
+      if (targets.length) {
+        return {
+          text: "This cat keeps every other cat out of these squares, so cross them off.",
+          because: [cat],
+          targets,
+          action: CROSS,
+        };
+      }
+    }
+  }
 
   const step = nextStep(puzzle, openCells(puzzle, cats, crosses), cats);
   if (!step) {

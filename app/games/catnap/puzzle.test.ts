@@ -8,6 +8,7 @@ import {
   hasClearStart,
   isConnected,
   isSolved,
+  MIN_SIZE_FOR_LEVELS,
   rate,
   seededRng,
   solveByLogic,
@@ -18,9 +19,9 @@ import {
 const LEVELS: Difficulty[] = ["easy", "medium", "hard"];
 
 /** Fewer of the big ones: they take longer to sew. */
-const COUNTS: Record<number, number> = { 5: 25, 6: 25, 7: 15, 8: 10, 9: 5, 10: 2 };
+const COUNTS: Record<number, number> = { 3: 25, 4: 25, 5: 25, 6: 25, 7: 15, 8: 10, 9: 5, 10: 2 };
 const quilts: Puzzle[] = Object.entries(COUNTS).flatMap(([n, count]) =>
-  LEVELS.flatMap((level, i) => {
+  (Number(n) < MIN_SIZE_FOR_LEVELS ? LEVELS.slice(0, 1) : LEVELS).flatMap((level, i) => {
     const rng = seededRng(Number(n) * 100 + i);
     return Array.from({ length: count }, () => dealQuilt(Number(n), level, rng));
   }),
@@ -58,7 +59,7 @@ describe("dealt quilts", () => {
     for (const q of quilts) {
       const sizes = Array.from({ length: q.n }, (_, p) => q.regions.filter((r) => r === p).length);
       for (let p = 0; p < q.n; p++) expect(isConnected(q.n, q.regions, p)).toBe(true);
-      expect(new Set(sizes).size).toBeGreaterThan(1);
+      if (q.n > 3) expect(new Set(sizes).size).toBeGreaterThan(1);
       expect(Math.max(...sizes)).toBeLessThanOrEqual(q.n * 2.4);
     }
   });
@@ -73,12 +74,21 @@ describe("dealt quilts", () => {
   });
 });
 
+describe("the 3×3", () => {
+  it("lets cats touch at a corner, because three can't fit otherwise", () => {
+    const shape = { n: 3, regions: [0, 0, 0, 1, 1, 1, 2, 2, 2] };
+    expect(clashes(shape, 0, 4)).toBe(false);
+    expect(clashes(shape, 0, 1)).toBe(true);
+    expect(clashes({ n: 4, regions: [...Array(16).keys()] }, 0, 5)).toBe(true);
+  });
+});
+
 describe("hints", () => {
-  it("lead from an empty board to the answer without ever being wrong", () => {
+  it.each([true, false])("lead to the answer without ever being wrong (auto X: %s)", (auto) => {
     for (const q of quilts) {
       const board = new Array<Mark>(q.n * q.n).fill(EMPTY);
       for (let i = 0; i < 400; i++) {
-        const hint = getHint(q, board);
+        const hint = getHint(q, board, auto);
         if (!hint) break;
         expect(hint.targets.length).toBeGreaterThan(0);
         for (const cell of hint.targets) {

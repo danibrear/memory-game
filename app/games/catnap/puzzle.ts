@@ -2,7 +2,8 @@
  * Catnap Quilt: puzzle rules, solver and generator. Pure logic, no DOM.
  *
  * An N×N quilt is sewn from N patches. Put one cat to bed in every row, every
- * column and every patch, with no two cats touching (diagonals count).
+ * column and every patch, with no two cats touching (diagonals count, except on
+ * a 3×3, see `mayTouch`).
  *
  * Every generated quilt has exactly one answer and can be finished by logic
  * alone: `nextStep` is the same solver that writes the in-game hints, and a
@@ -22,8 +23,16 @@ export interface Puzzle {
 
 export type Rng = () => number;
 
-export const MIN_SIZE = 5;
+export const MIN_SIZE = 3;
 export const MAX_SIZE = 10;
+/** Smaller quilts have too few squares to be anything but easy. */
+export const MIN_SIZE_FOR_LEVELS = 5;
+
+/**
+ * Three cats can't fit on a 3×3 without two touching at a corner, so on that
+ * size they are allowed to. Every bigger quilt has room for the full rules.
+ */
+export const mayTouch = (n: number) => n <= 3;
 
 /** Small seedable random generator, so tests can repeat a quilt. */
 export function seededRng(seed: number): Rng {
@@ -61,7 +70,7 @@ export function clashes({ n, regions }: Shape, a: number, b: number): boolean {
     ra === rb ||
     ca === cb ||
     regions[a] === regions[b] ||
-    (Math.abs(ra - rb) <= 1 && Math.abs(ca - cb) <= 1)
+    (!mayTouch(n) && Math.abs(ra - rb) <= 1 && Math.abs(ca - cb) <= 1)
   );
 }
 
@@ -102,7 +111,7 @@ export function findSolutions({ n, regions }: Shape, limit = 2): number[][] {
       return;
     }
     for (let c = 0; c < n && found.length < limit; c++) {
-      if (cols & (1 << c) || Math.abs(c - prev) <= 1) continue;
+      if (cols & (1 << c) || (!mayTouch(n) && Math.abs(c - prev) <= 1)) continue;
       const region = 1 << regions[row * n + c];
       if (used & region) continue;
       picked.push(row * n + c);
@@ -309,14 +318,14 @@ function flaws({ n, regions }: Shape, difficulty: Difficulty): number {
   return sprawl + 3 * Math.max(0, gifts - (difficulty === "easy" ? 1 : 0));
 }
 
-/** One cat per row and column with none touching, chosen at random. */
+/** One cat per row and column, following the touching rule, chosen at random. */
 function randomCats(n: number, rng: Rng): number[] {
   const place = (cats: number[]): number[] | null => {
     const row = cats.length;
     if (row === n) return cats;
     for (const c of shuffled([...Array(n).keys()], rng)) {
       if (cats.some((cat) => cat % n === c)) continue;
-      if (row > 0 && Math.abs((cats[row - 1] % n) - c) <= 1) continue;
+      if (!mayTouch(n) && row > 0 && Math.abs((cats[row - 1] % n) - c) <= 1) continue;
       const done = place([...cats, row * n + c]);
       if (done) return done;
     }
