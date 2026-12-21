@@ -23,6 +23,8 @@ one line. Medium: "a cat here would leave no room there". Hard: groups of
 patches sharing the same rows or columns.
 
 ## Choices
+- A "No cat / Cat" switch decides what a tap does (Dani found tap-to-cycle
+  confusing). Drag paints X's in No cat mode; right-click does the other mark.
 - Automatic crosses are worked out from the cats, never saved, so they lift when
   a cat is picked up. The switch is in the gear dialog.
 - No lives or penalties. Best times only count without hints.

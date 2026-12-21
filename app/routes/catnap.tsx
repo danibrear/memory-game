@@ -13,6 +13,7 @@ import {
   faShuffle,
   faVolumeHigh,
   faVolumeXmark,
+  faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FormControlLabel, Switch } from "@mui/material";
 import {
@@ -80,6 +81,18 @@ export function meta({}: Route.MetaArgs) {
 
 const STORAGE_KEY = "catnap-quilt";
 
+/** What a tap puts down. */
+type Tool = "cross" | "cat";
+
+const TOOLS: Choice<Tool>[] = [
+  { value: "cross", label: "No cat", icon: faXmark, title: "Mark squares that can't have a cat" },
+  { value: "cat", label: "Cat", icon: faCat, title: "Put a cat to bed" },
+];
+const TOOL_TIPS: Record<Tool, string> = {
+  cross: "Tap or drag to X out squares.",
+  cat: "Tap a square to put a cat there.",
+};
+
 type Phase = "START" | "DEALING" | "PLAYING" | "WON";
 
 interface GameInProgress {
@@ -94,6 +107,7 @@ interface Saved {
   difficulty: Difficulty;
   /** Show crosses on every square a placed cat rules out. */
   autoCross: boolean;
+  tool: Tool;
   muted: boolean;
   solved: number;
   /** Fastest time in seconds without hints, by "size-difficulty". */
@@ -105,6 +119,7 @@ const DEFAULT_SAVE: Saved = {
   size: 6,
   difficulty: "easy",
   autoCross: true,
+  tool: "cross",
   muted: false,
   solved: 0,
   best: {},
@@ -186,7 +201,7 @@ export default function CatnapQuilt() {
   const [focusCell, setFocusCell] = useState(0);
   const [dealId, setDealId] = useState(0);
 
-  const { size, difficulty, autoCross } = save;
+  const { size, difficulty, autoCross, tool } = save;
   const update = (patch: Partial<Saved>) => setSave((s) => ({ ...s, ...patch }));
 
   const boardRef = useRef<HTMLDivElement>(null);
@@ -315,11 +330,16 @@ export default function CatnapQuilt() {
     else sfx.unpick();
   };
 
-  /** Empty → cross → cat → empty. A square already ruled out goes straight to a cat. */
-  const tap = (cell: number) => {
+  /**
+   * Puts down the chosen mark, or takes it back if it's already there. Tapping
+   * a cat always picks it up, so an X can never wipe one out by surprise.
+   */
+  const tap = (cell: number, using: Tool = tool) => {
     unlockAudio();
     if (board[cell] === CAT) setCell(cell, EMPTY);
-    else setCell(cell, looksCrossed(cell) ? CAT : CROSS);
+    else if (using === "cat") setCell(cell, CAT);
+    else if (board[cell] === CROSS) setCell(cell, EMPTY);
+    else if (!ruledOut.has(cell)) setCell(cell, CROSS);
   };
 
   const undo = useCallback(() => {
@@ -360,6 +380,9 @@ export default function CatnapQuilt() {
     now: Mark[];
   } | null>(null);
 
+  /** When a finger or mouse last touched the board, to ignore the click it causes. */
+  const lastPointer = useRef(-Infinity);
+
   const cellAt = (e: PointerEvent): number | null => {
     const el = boardRef.current;
     if (!el || !puzzle) return null;
@@ -375,11 +398,12 @@ export default function CatnapQuilt() {
     const cell = cellAt(e);
     if (cell === null) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    lastPointer.current = e.timeStamp;
     drag.current = {
       id: e.pointerId,
       start: cell,
       last: cell,
-      paint: board[cell] === CAT ? null : board[cell] === CROSS ? EMPTY : CROSS,
+      paint: tool === "cat" || board[cell] === CAT ? null : board[cell] === CROSS ? EMPTY : CROSS,
       before: board,
       now: board,
     };
@@ -419,6 +443,7 @@ export default function CatnapQuilt() {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
+    lastPointer.current = e.timeStamp;
     unlockAudio();
     if (d.now !== d.before) setHistory((h) => [...h.slice(-199), d.before]);
     else if (e.type === "pointerup" && d.last === d.start) {
@@ -564,7 +589,7 @@ export default function CatnapQuilt() {
         ? "cat, too close to another"
         : "cat"
       : looksCrossed(cell)
-        ? "crossed off"
+        ? "no cat"
         : "empty";
 
   return (
@@ -618,6 +643,14 @@ export default function CatnapQuilt() {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
+            onContextMenu={(e) => {
+              // Right-click is a shortcut for the other mark.
+              e.preventDefault();
+              const cell = (e.target as HTMLElement).closest<HTMLElement>("[data-cell]");
+              if (cell && !drag.current && e.button === 2) {
+                tap(Number(cell.dataset.cell), tool === "cat" ? "cross" : "cat");
+              }
+            }}
             onKeyDown={onKeyDown}>
             {Array.from({ length: n }, (_, r) => (
               <div key={r} role="row" className="cq-row">
@@ -639,9 +672,12 @@ export default function CatnapQuilt() {
                       )}
                       style={{ "--wave": `${(r + c) * 45}ms` } as CSSProperties}
                       onFocus={() => setFocusCell(cell)}
-                      // Pointers are handled by the board; this is for Enter, Space
-                      // and screen readers, whose clicks have no click count.
-                      onClick={(e) => e.detail === 0 && tap(cell)}>
+                      // The board handles pointers; this is for Enter, Space and
+                      // screen readers. Some browsers also send a click after a
+                      // touch, which must not count as a second tap.
+                      onClick={(e) => {
+                        if (e.detail === 0 && e.timeStamp - lastPointer.current > 700) tap(cell);
+                      }}>
                       {board[cell] === CAT ? (
                         <span className={cx("cq-sleeper", grumpy.has(cell) && "is-grumpy")}>
                           <Cat coat={patch} awake={grumpy.has(cell)} />
@@ -703,12 +739,18 @@ export default function CatnapQuilt() {
                     </KitButton>
                   </div>
                 </>
-              ) : grumpy.size > 0 ? (
-                <p>Those cats are too close. One per row, column and patch, and no touching.</p>
               ) : (
-                <p className="cq-tip">
-                  Tap once to cross off, again for a cat. Drag to cross off a few.
-                </p>
+                <>
+                  <ChoiceGroup
+                    label="What a tap does"
+                    options={TOOLS}
+                    value={tool}
+                    onChange={(t) => update({ tool: t })}
+                  />
+                  <p className={grumpy.size ? undefined : "cq-tip"}>
+                    {grumpy.size ? "Uh-oh, those cats can't share. Move one." : TOOL_TIPS[tool]}
+                  </p>
+                </>
               )}
             </div>
             <div className="cq-tools">
@@ -754,8 +796,7 @@ export default function CatnapQuilt() {
         title="How to play">
         <Rules />
         <p className="cq-keys">
-          On a keyboard: arrows to move, C for a cat, X to cross
-          off.
+          On a keyboard: arrows to move, C for a cat, X for no cat.
         </p>
         <FormControlLabel
           className="cq-switch"
