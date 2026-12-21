@@ -12,6 +12,7 @@ import {
   faGift,
   faHandPointer,
   faHeart,
+  faEnvelope,
   faIceCream,
   faMagnifyingGlass,
   faWandMagicSparkles,
@@ -92,6 +93,7 @@ import {
   callTruck,
   closeTruck,
   findToys,
+  finishPuzzle,
   lostKid,
   type VendorKind,
   holdTruck,
@@ -116,6 +118,7 @@ import {
   plotAtPoint,
   sparkleAtPoint,
   truckAtPoint,
+  drawPostcard,
   TOP,
   toTile,
   VIEW_H,
@@ -125,6 +128,8 @@ import {
 import { KidPortrait } from "~/games/playground/KidPortrait";
 import { BalloonShop } from "~/games/playground/BalloonShop";
 import { LostAndFound } from "~/games/playground/LostAndFound";
+import { PicturePuzzle } from "~/games/playground/PicturePuzzle";
+import { puzzleSize, type PuzzleSize } from "~/games/playground/puzzle";
 import { pairsFor } from "~/games/playground/memory";
 import { ScoopShop, type Customer } from "~/games/playground/ScoopShop";
 import { lineLength } from "~/games/playground/scoops";
@@ -278,9 +283,10 @@ export default function PlaygroundPals() {
   const [lostName, setLostName] = useState<string | null>(null);
   const lostNameRef = useRef<string | null>(null);
   const [lost, setLost] = useState<{ kid: Customer; pairs: number } | null>(null);
+  const [puzzle, setPuzzle] = useState<{ image: string; size: PuzzleSize } | null>(null);
   const shopRef = useRef(false);
   const truckOpenRef = useRef<VendorKind | null>(null);
-  shopRef.current = shop !== null;
+  shopRef.current = shop !== null || puzzle !== null;
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [unlockAsk, setUnlockAsk] = useState<PieceId | null>(null);
@@ -551,6 +557,9 @@ export default function PlaygroundPals() {
         if (park.truck?.kind === "balloon") {
           sfx.cart();
           showToast("🎈 The balloon cart is here! Tap it to make balloon bunches.");
+        } else if (park.truck?.kind === "mail") {
+          sfx.hello();
+          showToast("✉️ The mail carrier brought a postcard puzzle of your playground! Tap the van.");
         } else {
           sfx.truck();
           showToast("🍦 The ice cream truck is here! Tap it to make ice cream.");
@@ -646,6 +655,13 @@ export default function PlaygroundPals() {
       return;
     }
     const kind = park.truck.kind;
+    if (kind === "mail") {
+      unlockAudio();
+      sfx.tap();
+      setSelectedKid(null);
+      setPuzzle({ image: drawPostcard(park, nameRef.current), size: puzzleSize(park.puzzlesDone) });
+      return;
+    }
     unlockAudio();
     sfx.tap();
     const fans = truckFans(park);
@@ -670,6 +686,19 @@ export default function PlaygroundPals() {
     if (!park) return;
     serveKid(park, id, smiles, balloon);
     refreshHud();
+  };
+
+  // ── Picture puzzle (from the mail carrier) ──
+  const onPuzzleSolved = (smiles: number) => {
+    const park = parkRef.current;
+    if (!park) return;
+    finishPuzzle(park, smiles);
+    refreshHud();
+    save();
+  };
+  const onPuzzleClose = (solved: boolean) => {
+    setPuzzle(null);
+    if (solved) showToast("✉️ What a great postcard! The mail carrier will bring another one soon.");
   };
 
   // ── Lost & Found ──
@@ -1253,10 +1282,12 @@ export default function PlaygroundPals() {
           {truckOpen && (
             <KitButton
               size="sm"
-              icon={truckOpen === "balloon" ? faWandMagicSparkles : faIceCream}
-              className={cx("pg-truck-btn", truckOpen === "balloon" && "is-balloon")}
+              icon={truckOpen === "balloon" ? faWandMagicSparkles : truckOpen === "mail" ? faEnvelope : faIceCream}
+              className={cx("pg-truck-btn", truckOpen !== "icecream" && `is-${truckOpen}`)}
               onClick={openShop}>
-              <span className="pg-btn-label">{truckOpen === "balloon" ? "Balloons!" : "Ice cream!"}</span>
+              <span className="pg-btn-label">
+                {truckOpen === "balloon" ? "Balloons!" : truckOpen === "mail" ? "Postcard!" : "Ice cream!"}
+              </span>
             </KitButton>
           )}
           {lostName && (
@@ -1514,6 +1545,14 @@ export default function PlaygroundPals() {
         customers={shop?.kind === "balloon" ? shop.line : []}
         onServe={onShopServe}
         onClose={onShopClose}
+      />
+      <PicturePuzzle
+        game={game}
+        open={puzzle !== null}
+        image={puzzle?.image ?? null}
+        size={puzzle?.size ?? { cols: 2, rows: 2 }}
+        onSolved={onPuzzleSolved}
+        onClose={onPuzzleClose}
       />
       <LostAndFound
         game={game}

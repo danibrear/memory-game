@@ -179,7 +179,9 @@ export interface Kid {
   lost: boolean;
 }
 
-export type VendorKind = "icecream" | "balloon";
+export type VendorKind = "icecream" | "balloon" | "mail";
+/** Visitors take turns in this order. */
+export const VENDOR_ORDER: VendorKind[] = ["icecream", "balloon", "mail"];
 
 /** The cart or truck that visits the gate now and then. */
 export interface Truck {
@@ -250,6 +252,7 @@ export interface Park {
   lastVendor: VendorKind | null;
   icecreamsServed: number;
   balloonsMade: number;
+  puzzlesDone: number;
   /** park.time when a kid next loses their toys. */
   nextLost: number;
   toysFound: number;
@@ -1428,13 +1431,16 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
 const WAIT_TEXT: Record<VendorKind, string> = {
   icecream: "Waiting for ice cream",
   balloon: "Waiting for a balloon",
+  mail: "Waiting for the mail",
 };
-const WAIT_EMOJI: Record<VendorKind, string> = { icecream: "🍦", balloon: "🎈" };
+const WAIT_EMOJI: Record<VendorKind, string> = { icecream: "🍦", balloon: "🎈", mail: "✉️" };
 const isWaiting = (k: Kid) => k.doing === WAIT_TEXT.icecream || k.doing === WAIT_TEXT.balloon;
 
 /** Kids gather just inside the gate, near where the cart parks. */
 function goToTruck(park: Park, k: Kid): boolean {
   const kind = park.truck?.kind ?? "icecream";
+  // The mail carrier brings a postcard for the player, not treats for kids.
+  if (kind === "mail") return false;
   const fans = park.kids.filter(isWaiting).length;
   if (fans >= TRUCK_MAX_FANS) return false;
   const row = ROWS - 1;
@@ -1459,7 +1465,8 @@ export const truckHere = (park: Park) => park.truck?.phase === "parked";
 /** Bring a cart now. Without a kind, the ice cream truck and balloon cart take turns. */
 export function callTruck(park: Park, kind?: VendorKind) {
   if (park.truck) return;
-  const next: VendorKind = kind ?? (park.lastVendor === "icecream" ? "balloon" : "icecream");
+  const next: VendorKind =
+    kind ?? VENDOR_ORDER[(VENDOR_ORDER.indexOf(park.lastVendor ?? "mail") + 1) % VENDOR_ORDER.length];
   park.truck = { kind: next, phase: "coming", x: -TRUCK_W - 1, ms: 0, done: false };
   park.lastVendor = next;
 }
@@ -1489,6 +1496,14 @@ export function serveKid(park: Park, kidId: number, smiles: number, balloon?: st
     k.doing = balloon ? "Showing off a balloon" : "Eating ice cream";
     k.idleFor = k.timer + 3500;
   }
+}
+
+/** The postcard puzzle is done: smiles, and the mail carrier heads off. */
+export function finishPuzzle(park: Park, smiles: number) {
+  park.smiles += smiles;
+  park.totalSmiles += smiles;
+  park.puzzlesDone++;
+  closeTruck(park);
 }
 
 /** Keep the cart parked while the player is playing its mini game. */
@@ -1678,6 +1693,7 @@ export function emptyPark(): Park {
     lastVendor: null,
     icecreamsServed: 0,
     balloonsMade: 0,
+    puzzlesDone: 0,
     nextLost: LOST_FIRST_MS,
     toysFound: 0,
   };
@@ -1731,6 +1747,7 @@ export interface SavedPark {
   icecreamsServed?: number;
   balloonsMade?: number;
   toysFound?: number;
+  puzzlesDone?: number;
 }
 
 export function serialize(park: Park, now: number): SavedPark {
@@ -1758,6 +1775,7 @@ export function serialize(park: Park, now: number): SavedPark {
     icecreamsServed: park.icecreamsServed,
     balloonsMade: park.balloonsMade,
     toysFound: park.toysFound,
+    puzzlesDone: park.puzzlesDone,
   };
 }
 
@@ -1782,6 +1800,7 @@ export function deserialize(saved: SavedPark): Park {
   park.icecreamsServed = saved.icecreamsServed ?? 0;
   park.balloonsMade = saved.balloonsMade ?? 0;
   park.toysFound = saved.toysFound ?? 0;
+  park.puzzlesDone = saved.puzzlesDone ?? 0;
   const oldCols = saved.cols ?? 16;
   for (const i of saved.paths ?? []) {
     const x = (i % oldCols) + ox;

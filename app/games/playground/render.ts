@@ -25,6 +25,7 @@ import {
   kidById,
   nextLandPrice,
   owns,
+  ownedBounds,
   type Kid,
   type Park,
   type Piece,
@@ -429,11 +430,61 @@ function drawBalloonCart(ctx: Ctx, park: Park, s: number, t: number) {
   wheel(ctx, bx + bw - s * 0.4, ground - s * 0.12, s, spin);
 }
 
+/** A little mail van with a big envelope on the side. */
+function drawMailVan(ctx: Ctx, park: Park, s: number, t: number) {
+  const tr = park.truck!;
+  const moving = tr.phase !== "parked";
+  const x0 = (tr.x + 0.3) * s;
+  const w = (TRUCK_W - 0.6) * s;
+  const ground = (TRUCK_GROUND + TOP) * s;
+  const bob = moving ? Math.sin(t * 0.03) * s * 0.025 : 0;
+  shadow(ctx, x0 + w / 2, ground + s * 0.04, w / 2 + s * 0.1, s * 0.15, 0.22);
+  const top = ground - s * 1.4 + bob;
+  roundBox(ctx, x0, top, w * 0.72, s * 1.15, [s * 0.18, s * 0.1, s * 0.06, s * 0.12], "#2563eb", s);
+  roundBox(ctx, x0 + w * 0.7, top + s * 0.35, w * 0.3, s * 0.8, [s * 0.05, s * 0.3, s * 0.12, s * 0.04], "#3b82f6", s);
+  roundBox(ctx, x0 + w * 0.76, top + s * 0.45, w * 0.17, s * 0.3, [s * 0.04, s * 0.18, s * 0.04, s * 0.04], "#bae6fd", s, 0.5);
+  ctx.fillStyle = "#facc15";
+  ctx.fillRect(x0 + s * 0.04, top + s * 0.86, w - s * 0.08, s * 0.1);
+  // Envelope on the side.
+  const ex = x0 + w * 0.36 - s * 0.38;
+  const ey = top + s * 0.2;
+  roundBox(ctx, ex, ey, s * 0.76, s * 0.5, s * 0.05, "#ffffff", s, 0.6);
+  ctx.beginPath();
+  ctx.moveTo(ex, ey);
+  ctx.lineTo(ex + s * 0.38, ey + s * 0.28);
+  ctx.lineTo(ex + s * 0.76, ey);
+  ink(ctx, s, 0.5);
+  circle(ctx, ex + s * 0.38, ey + s * 0.3, s * 0.07, "#ef4444");
+  // A wavy flag on the roof.
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = Math.max(1.2, s * 0.04);
+  ctx.beginPath();
+  ctx.moveTo(x0 + s * 0.3, top);
+  ctx.lineTo(x0 + s * 0.3, top - s * 0.55);
+  ctx.stroke();
+  const wave = Math.sin(t * 0.008) * s * 0.05;
+  ctx.beginPath();
+  ctx.moveTo(x0 + s * 0.3, top - s * 0.55);
+  ctx.quadraticCurveTo(x0 + s * 0.5, top - s * 0.6 + wave, x0 + s * 0.7, top - s * 0.5);
+  ctx.lineTo(x0 + s * 0.3, top - s * 0.32);
+  ctx.closePath();
+  ctx.fillStyle = "#ef4444";
+  ctx.fill();
+  ink(ctx, s, 0.4);
+  const spin = (tr.x * 1.6) % TAU;
+  wheel(ctx, x0 + s * 0.45, ground - s * 0.12, s, spin);
+  wheel(ctx, x0 + w - s * 0.4, ground - s * 0.12, s, spin);
+}
+
 function drawTruck(ctx: Ctx, park: Park, s: number, t: number) {
   const tr = park.truck;
   if (!tr) return;
   if (tr.kind === "balloon") {
     drawBalloonCart(ctx, park, s, t);
+    return;
+  }
+  if (tr.kind === "mail") {
+    drawMailVan(ctx, park, s, t);
     return;
   }
   const moving = tr.phase !== "parked";
@@ -549,7 +600,7 @@ function drawTruckCall(ctx: Ctx, park: Park, s: number, t: number) {
   if (!tr || tr.phase !== "parked" || tr.done) return;
   const cx = (tr.x + TRUCK_W / 2) * s;
   const y = (TRUCK_GROUND + TOP - TRUCK_H - 1.15) * s - Math.abs(Math.sin(t * 0.005)) * s * 0.15;
-  const label = tr.kind === "balloon" ? "🎈 Tap me!" : "🍦 Tap me!";
+  const label = tr.kind === "balloon" ? "🎈 Tap me!" : tr.kind === "mail" ? "✉️ A postcard!" : "🍦 Tap me!";
   ctx.font = `700 ${Math.max(10, Math.round(s * 0.3))}px Fredoka, system-ui, sans-serif`;
   const w = ctx.measureText(label).width + s * 0.4;
   const h = s * 0.5;
@@ -1962,4 +2013,54 @@ export function drawKidPortrait(ctx: Ctx, look: KidLook, size: number, dpr: numb
   const u = size * 0.95;
   shadow(ctx, size / 2, size * 0.9, u * 0.2, u * 0.06, 0.2);
   drawKidFigure(ctx, look, size / 2, size * 0.9, u, Math.floor(t / 1600) % 3 === 2 ? "wave" : "stand", 1, 0, t);
+}
+
+/**
+ * A postcard picture of the park the player owns, for the picture puzzle.
+ * Returns a PNG data URL (w × h CSS pixels).
+ */
+export function drawPostcard(park: Park, name: string, w = 640, h = 480): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  const b = ownedBounds(park);
+  const bw = b.x1 - b.x0 + 1;
+  const bh = b.y1 - b.y0 + 1 + 1.4;
+  const s = Math.max(12, Math.min(w / bw, h / bh));
+  const cx = ((b.x0 + b.x1 + 1) / 2) * s;
+  const cy = ((b.y0 + b.y1 + 1) / 2 + TOP + 0.3) * s;
+  // Leave the visiting van out of the picture.
+  const truck = park.truck;
+  park.truck = null;
+  drawScene(ctx, park, {
+    s,
+    cam: { x: cx - w / 2, y: cy - h / 2 },
+    view: { w, h },
+    dpr: 1,
+    t: performance.now(),
+    name,
+    overlay: { kind: "none" },
+    selectedKid: null,
+    showPlots: false,
+  });
+  park.truck = truck;
+  // "Greetings from…" banner across the top.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const text = `Greetings from ${name}!`;
+  ctx.font = `700 ${Math.round(h * 0.07)}px Fredoka, system-ui, sans-serif`;
+  const tw = Math.min(w - 40, ctx.measureText(text).width + 40);
+  const bh2 = h * 0.12;
+  ctx.beginPath();
+  ctx.roundRect((w - tw) / 2, h * 0.04, tw, bh2, bh2 / 2);
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.fill();
+  ctx.strokeStyle = "#ec4899";
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.fillStyle = "#be185d";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, w / 2, h * 0.04 + bh2 / 2 + 2, w - 60);
+  return canvas.toDataURL("image/png");
 }

@@ -8,6 +8,7 @@ import {
   callTruck,
   closeTruck,
   findToys,
+  finishPuzzle,
   lostKid,
   serveKid,
   truckFans,
@@ -427,5 +428,28 @@ describe("balloon cart and lost toys", () => {
     expect(park.nextLost).toBeGreaterThan(park.time);
     const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
     expect(back.toysFound).toBe(1);
+  });
+});
+
+describe("mail carrier", () => {
+  it("comes third in the rotation, draws no crowd, and counts puzzles", () => {
+    const park = createPark();
+    park.nextTruck = Infinity;
+    for (let i = 0; i < 6; i++) addKid(park, { name: `K${i}`, look: randomLook(), own: true, inside: true });
+    const kinds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      callTruck(park);
+      kinds.push(park.truck!.kind);
+      if (i < 2) Object.assign(park, { truck: null });
+    }
+    expect(kinds).toEqual(["icecream", "balloon", "mail"]);
+    run(park, 20_000);
+    expect(park.truck?.phase).toBe("parked");
+    expect(truckFans(park)).toEqual([]);
+    finishPuzzle(park, 20);
+    expect(park.puzzlesDone).toBe(1);
+    run(park, 20_000);
+    expect(park.truck).toBeNull();
+    expect(deserialize(JSON.parse(JSON.stringify(serialize(park, 0)))).puzzlesDone).toBe(1);
   });
 });
