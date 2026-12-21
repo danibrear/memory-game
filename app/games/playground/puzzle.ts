@@ -7,12 +7,48 @@ export interface PuzzleSize {
   rows: number;
 }
 
-/** 4 pieces for the first puzzle, then 6, then 9. */
-export function puzzleSize(done: number): PuzzleSize {
-  if (done < 1) return { cols: 2, rows: 2 };
-  if (done < 3) return { cols: 3, rows: 2 };
-  return { cols: 3, rows: 3 };
+/** One step on the puzzle ladder: how it's cut, and how strong the faint
+ * picture on the board is (the "ghost" that shows where pieces go). */
+export interface PuzzleLevel extends PuzzleSize {
+  ghost: number;
 }
+
+/**
+ * The ladder, easiest first. A clean solve climbs one step and a puzzle with
+ * lots of wrong tries steps back down, so it settles where she is having fun.
+ * Later steps first fade the ghost picture, then add pieces.
+ */
+export const PUZZLE_LEVELS: readonly PuzzleLevel[] = [
+  { cols: 2, rows: 2, ghost: 0.22 },
+  { cols: 3, rows: 2, ghost: 0.22 },
+  { cols: 3, rows: 3, ghost: 0.2 },
+  { cols: 4, rows: 3, ghost: 0.2 },
+  { cols: 4, rows: 3, ghost: 0.1 },
+  { cols: 4, rows: 4, ghost: 0.1 },
+  { cols: 5, rows: 4, ghost: 0.1 },
+  { cols: 5, rows: 4, ghost: 0 },
+];
+export const MAX_PUZZLE_LEVEL = PUZZLE_LEVELS.length - 1;
+
+export const clampPuzzleLevel = (level: number) => Math.max(0, Math.min(MAX_PUZZLE_LEVEL, Math.round(level) || 0));
+export const puzzleLevel = (level: number): PuzzleLevel => PUZZLE_LEVELS[clampPuzzleLevel(level)];
+
+/** Where older saves (from before the ladder) pick up: 4, then 6, then 9 pieces. */
+export const startingPuzzleLevel = (done: number) => (done < 1 ? 0 : done < 3 ? 1 : 2);
+
+/**
+ * The next step after a solved puzzle. Up when she made only a few wrong tries
+ * (about one for every four pieces), down when wrong tries matched the number
+ * of pieces, otherwise it stays.
+ */
+export function nextPuzzleLevel(level: number, pieces: number, misses: number) {
+  if (misses <= Math.floor(pieces / 4)) return clampPuzzleLevel(level + 1);
+  if (misses >= pieces) return clampPuzzleLevel(level - 1);
+  return clampPuzzleLevel(level);
+}
+
+/** Wrong tries in a row with one piece before its spot starts to glow. */
+export const HINT_AFTER_MISSES = 2;
 
 /** Piece ids are their home slot (row-major). Returns them in a shuffled tray order. */
 export function shuffledPieces(size: PuzzleSize, rand: () => number = Math.random): number[] {

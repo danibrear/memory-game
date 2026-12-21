@@ -449,11 +449,14 @@ describe("mail carrier", () => {
     run(park, 20_000);
     expect(park.truck?.phase).toBe("parked");
     expect(truckFans(park)).toEqual([]);
-    finishPuzzle(park, 20);
+    expect(park.puzzleLevel).toBe(0);
+    expect(finishPuzzle(park, 20, { pieces: 4, misses: 0 })).toBe(1);
     expect(park.puzzlesDone).toBe(1);
     run(park, 20_000);
     expect(park.truck).toBeNull();
-    expect(deserialize(JSON.parse(JSON.stringify(serialize(park, 0)))).puzzlesDone).toBe(1);
+    const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
+    expect(back.puzzlesDone).toBe(1);
+    expect(back.puzzleLevel).toBe(1);
   });
 });
 

@@ -65,6 +65,10 @@ export const sfx = {
   flip: () => tone(500, 0.06, "triangle", 0.05, 1.5),
   /** A gentle "uh oh" when a kid loses their toys. */
   lost: () => [659, 587, 523].forEach((f, i) => tone(f, 0.16, "sine", 0.05, 1, i * 0.14)),
+  /** Tag! A quick bright boop. */
+  tag: () => [784, 1175].forEach((f, i) => tone(f, 0.1, "triangle", 0.07, 1.1, i * 0.06)),
+  /** Caught: a playful slide down, never a sad buzz. */
+  caught: () => tone(700, 0.22, "sine", 0.06, 0.6),
   /** A whistly tune for the balloon cart (an original jingle). */
   cart: () =>
     [523, 659, 784, 1047, 988, 784, 880, 1047].forEach((f, i) => tone(f, 0.14, "sine", 0.045, 1, i * 0.13)),

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { KitButton, KitDialog } from "~/components/game/GameKit";
 import type { Game } from "~/gameCatalog";
 import { sfx } from "./audio";
-import { fits, puzzleReward, shuffledPieces, slotAt, type PuzzleSize } from "./puzzle";
+import { fits, HINT_AFTER_MISSES, puzzleReward, shuffledPieces, slotAt, type PuzzleLevel } from "./puzzle";
 import { cx } from "./ShopFrame";
 
 interface Drag {
@@ -18,7 +18,8 @@ interface Drag {
 
 /**
  * A postcard of her park, cut into pieces. Drag a piece onto the board, or
- * tap a piece and then tap where it goes. Wrong spots just bounce back.
+ * tap a piece and then tap where it goes. Wrong spots just bounce back, and
+ * after a couple of wrong tries with one piece its spot starts to glow.
  */
 export function PicturePuzzle({
   game,
@@ -32,8 +33,9 @@ export function PicturePuzzle({
   open: boolean;
   /** Postcard picture (data URL), 4:3. */
   image: string | null;
-  size: PuzzleSize;
-  onSolved: (smiles: number) => void;
+  /** How it's cut and how faint the guide picture is. */
+  size: PuzzleLevel;
+  onSolved: (smiles: number, misses: number) => void;
   onClose: (solved: boolean) => void;
 }) {
   const [tray, setTray] = useState<number[]>([]);
@@ -41,6 +43,8 @@ export function PicturePuzzle({
   const [selected, setSelected] = useState<number | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [misses, setMisses] = useState(0);
+  /** Wrong tries in a row with the same piece, to know when to help. */
+  const [streak, setStreak] = useState<{ id: number; n: number } | null>(null);
   const [bounce, setBounce] = useState<{ id: number; n: number } | null>(null);
   const [say, setSay] = useState<string | null>(null);
   const [done, setDone] = useState<number | null>(null);
@@ -57,6 +61,7 @@ export function PicturePuzzle({
     setSelected(null);
     setDrag(null);
     setMisses(0);
+    setStreak(null);
     setSay(null);
     setDone(null);
     const wide = window.innerWidth >= 780;
@@ -69,7 +74,17 @@ export function PicturePuzzle({
   const boardH = Math.round((boardW * 3) / 4);
   const pw = boardW / size.cols;
   const ph = boardH / size.rows;
-  const trayScale = side ? (size.cols * size.rows > 4 ? 0.5 : 0.55) : size.cols * size.rows > 6 ? 0.5 : 0.62;
+  const total = size.cols * size.rows;
+  // Beside the board, the pieces sit in 2 to 4 columns and shrink to stay
+  // about as tall as the board. Below it (narrow screens) they just wrap.
+  const trayCols = total <= 9 ? 2 : total <= 12 ? 3 : 4;
+  const trayRows = Math.ceil(total / trayCols);
+  const trayScale = side
+    ? Math.min(0.55, (boardH - (trayRows - 1) * 10) / (trayRows * ph))
+    : total > 6
+      ? 0.5
+      : 0.62;
+  const hint = streak && streak.n >= HINT_AFTER_MISSES && !placed.has(streak.id) ? streak.id : null;
 
   const pieceStyle = (id: number, scale = 1): CSSProperties => {
     const c = id % size.cols;
@@ -88,8 +103,14 @@ export function PicturePuzzle({
     if (!fits(id, slot)) {
       sfx.nope();
       setMisses((m) => m + 1);
+      const n = streak?.id === id ? streak.n + 1 : 1;
+      setStreak({ id, n });
       setBounce({ id, n: Date.now() });
-      setSay(["Hmm, that piece goes somewhere else.", "Look at the picture on the piece!", "Try another spot!"][misses % 3]);
+      setSay(
+        n >= HINT_AFTER_MISSES
+          ? "Let me help! That piece goes in the glowing spot."
+          : ["Hmm, that piece goes somewhere else.", "Look at the picture on the piece!", "Try another spot!"][misses % 3],
+      );
       return false;
     }
     sfx.place();
@@ -98,13 +119,14 @@ export function PicturePuzzle({
     setPlaced(next);
     setTray((t) => t.filter((x) => x !== id));
     setSelected(null);
+    setStreak(null);
     setSay(next.size === size.cols * size.rows ? null : ["Perfect fit!", "Great job!", "Yes, that's it!", "You've got it!"][next.size % 4]);
     if (next.size === size.cols * size.rows) {
       const gain = puzzleReward(size, misses);
       timer.current = window.setTimeout(() => {
         sfx.unlock();
         setDone(gain);
-        onSolved(gain);
+        onSolved(gain, misses);
       }, 500);
     }
     return true;
@@ -147,8 +169,6 @@ export function PicturePuzzle({
     onClose(done !== null);
   };
 
-  const total = size.cols * size.rows;
-
   return (
     <KitDialog game={game} open={open} onClose={close} icon={faPuzzlePiece} title="Picture Puzzle" className="pg-shop is-puzzle">
       {done !== null ? (
@@ -177,7 +197,13 @@ export function PicturePuzzle({
               gridTemplateColumns: `repeat(${size.cols}, 1fr)`,
               gridTemplateRows: `repeat(${size.rows}, 1fr)`,
             }}>
-            <div className="pg-puzzle-ghost" style={{ backgroundImage: image ? `url(${image})` : undefined }} aria-hidden />
+            {size.ghost > 0 && (
+              <div
+                className="pg-puzzle-ghost"
+                style={{ backgroundImage: image ? `url(${image})` : undefined, opacity: size.ghost }}
+                aria-hidden
+              />
+            )}
             {Array.from({ length: total }, (_, slot) =>
               placed.has(slot) ? (
                 <div key={slot} className="pg-puzzle-piece is-placed" style={pieceStyle(slot)} aria-label={`Piece ${slot + 1}, in place`} />
@@ -185,7 +211,7 @@ export function PicturePuzzle({
                 <button
                   key={slot}
                   type="button"
-                  className={cx("pg-puzzle-slot", selected !== null && "is-ready")}
+                  className={cx("pg-puzzle-slot", selected !== null && "is-ready", hint === slot && "is-hint")}
                   aria-label={`Spot ${slot + 1}`}
                   onClick={() => tapSlot(slot)}
                 />
@@ -196,7 +222,7 @@ export function PicturePuzzle({
             className="pg-puzzle-tray"
             role="group"
             aria-label="Puzzle pieces"
-            style={side ? { width: Math.ceil(pw * trayScale) * 2 + 30 } : undefined}>
+            style={side ? { width: Math.ceil(pw * trayScale + 4) * trayCols + (trayCols - 1) * 10 + 12 } : undefined}>
             {tray.map((id) => {
               const dragging = drag?.id === id;
               const bouncing = bounce?.id === id;
@@ -207,6 +233,7 @@ export function PicturePuzzle({
                   className={cx(
                     "pg-puzzle-piece",
                     selected === id && "is-selected",
+                    hint === id && "is-hint",
                     dragging && drag.moved && "is-dragging",
                     bouncing && "is-bounce",
                   )}

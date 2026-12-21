@@ -9,6 +9,7 @@
 // Positions are in tile units (x right, y down, z up). A kid's (x, y) is the
 // spot under their feet; z lifts them off the ground (ladders, swings…).
 
+import { clampPuzzleLevel, nextPuzzleLevel, startingPuzzleLevel } from "./puzzle";
 import {
   BASE_VISITORS,
   CHUNK,
@@ -253,6 +254,8 @@ export interface Park {
   icecreamsServed: number;
   balloonsMade: number;
   puzzlesDone: number;
+  /** Step on the picture puzzle ladder (see puzzle.ts). */
+  puzzleLevel: number;
   /** park.time when a kid next loses their toys. */
   nextLost: number;
   toysFound: number;
@@ -1541,12 +1544,25 @@ export function serveKid(park: Park, kidId: number, smiles: number, balloon?: st
   }
 }
 
-/** The postcard puzzle is done: smiles, and the mail carrier heads off. */
-export function finishPuzzle(park: Park, smiles: number) {
+/**
+ * The postcard puzzle is done: smiles, the next puzzle's difficulty moves with
+ * how it went, and the mail carrier heads off. Returns the new level.
+ */
+export function finishPuzzle(park: Park, smiles: number, result?: { pieces: number; misses: number }) {
   park.smiles += smiles;
   park.totalSmiles += smiles;
   park.puzzlesDone++;
+  if (result) park.puzzleLevel = nextPuzzleLevel(park.puzzleLevel, result.pieces, result.misses);
   closeTruck(park);
+  return park.puzzleLevel;
+}
+
+/** A game of tag is over: whatever smiles she earned running and tagging. */
+export function finishTag(park: Park, smiles: number) {
+  const gain = Math.max(0, Math.round(smiles));
+  park.smiles += gain;
+  park.totalSmiles += gain;
+  return gain;
 }
 
 /** Keep the cart parked while the player is playing its mini game. */
@@ -1737,6 +1753,7 @@ export function emptyPark(): Park {
     icecreamsServed: 0,
     balloonsMade: 0,
     puzzlesDone: 0,
+    puzzleLevel: 0,
     nextLost: LOST_FIRST_MS,
     toysFound: 0,
   };
@@ -1791,6 +1808,7 @@ export interface SavedPark {
   balloonsMade?: number;
   toysFound?: number;
   puzzlesDone?: number;
+  puzzleLevel?: number;
 }
 
 export function serialize(park: Park, now: number): SavedPark {
@@ -1819,6 +1837,7 @@ export function serialize(park: Park, now: number): SavedPark {
     balloonsMade: park.balloonsMade,
     toysFound: park.toysFound,
     puzzlesDone: park.puzzlesDone,
+    puzzleLevel: park.puzzleLevel,
   };
 }
 
@@ -1844,6 +1863,7 @@ export function deserialize(saved: SavedPark): Park {
   park.balloonsMade = saved.balloonsMade ?? 0;
   park.toysFound = saved.toysFound ?? 0;
   park.puzzlesDone = saved.puzzlesDone ?? 0;
+  park.puzzleLevel = clampPuzzleLevel(saved.puzzleLevel ?? startingPuzzleLevel(park.puzzlesDone));
   const oldCols = saved.cols ?? 16;
   for (const i of saved.paths ?? []) {
     const x = (i % oldCols) + ox;

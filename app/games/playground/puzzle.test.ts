@@ -1,12 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { mulberry32 } from "~/games/towerdefense/art";
-import { fits, puzzleReward, puzzleSize, shuffledPieces, slotAt } from "./puzzle";
+import {
+  fits,
+  MAX_PUZZLE_LEVEL,
+  nextPuzzleLevel,
+  puzzleLevel,
+  puzzleReward,
+  shuffledPieces,
+  slotAt,
+  startingPuzzleLevel,
+} from "./puzzle";
 
 describe("picture puzzle", () => {
-  it("starts with 4 pieces and grows to 9", () => {
-    expect(puzzleSize(0)).toEqual({ cols: 2, rows: 2 });
-    expect(puzzleSize(1)).toEqual({ cols: 3, rows: 2 });
-    expect(puzzleSize(5)).toEqual({ cols: 3, rows: 3 });
+  it("starts with 4 pieces and the ladder only gets harder", () => {
+    expect(puzzleLevel(0)).toMatchObject({ cols: 2, rows: 2 });
+    for (let l = 1; l <= MAX_PUZZLE_LEVEL; l++) {
+      const a = puzzleLevel(l - 1);
+      const b = puzzleLevel(l);
+      const harder = b.cols * b.rows > a.cols * a.rows || b.ghost < a.ghost;
+      expect(harder).toBe(true);
+      expect(b.cols * b.rows).toBeGreaterThanOrEqual(a.cols * a.rows);
+    }
+    expect(puzzleLevel(99)).toEqual(puzzleLevel(MAX_PUZZLE_LEVEL));
+    expect(puzzleLevel(-3)).toEqual(puzzleLevel(0));
+  });
+
+  it("climbs after clean solves and eases off after lots of wrong tries", () => {
+    expect(nextPuzzleLevel(0, 4, 0)).toBe(1);
+    expect(nextPuzzleLevel(2, 9, 2)).toBe(3);
+    expect(nextPuzzleLevel(2, 9, 5)).toBe(2);
+    expect(nextPuzzleLevel(2, 9, 9)).toBe(1);
+    expect(nextPuzzleLevel(0, 4, 10)).toBe(0);
+    expect(nextPuzzleLevel(MAX_PUZZLE_LEVEL, 20, 0)).toBe(MAX_PUZZLE_LEVEL);
+    expect([0, 1, 2, 5].map(startingPuzzleLevel)).toEqual([0, 1, 1, 2]);
   });
 
   it("shuffles every piece in, never already solved", () => {

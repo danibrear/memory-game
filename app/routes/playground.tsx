@@ -31,6 +31,7 @@ import {
   faVolumeXmark,
   faXmark,
   type IconDefinition,
+  faPersonRunning,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { TextField } from "@mui/material";
@@ -100,6 +101,7 @@ import {
   type Layout,
   findToys,
   finishPuzzle,
+  finishTag,
   lostKid,
   type VendorKind,
   holdTruck,
@@ -134,8 +136,10 @@ import {
 import { KidPortrait } from "~/games/playground/KidPortrait";
 import { BalloonShop } from "~/games/playground/BalloonShop";
 import { LostAndFound } from "~/games/playground/LostAndFound";
+import type { TagPlayer } from "~/games/playground/tag";
+import { TagGame } from "~/games/playground/TagGame";
 import { PicturePuzzle } from "~/games/playground/PicturePuzzle";
-import { puzzleSize, type PuzzleSize } from "~/games/playground/puzzle";
+import { puzzleLevel, type PuzzleLevel } from "~/games/playground/puzzle";
 import { pairsFor } from "~/games/playground/memory";
 import { ScoopShop, type Customer } from "~/games/playground/ScoopShop";
 import { lineLength } from "~/games/playground/scoops";
@@ -301,10 +305,11 @@ export default function PlaygroundPals() {
   const [lostName, setLostName] = useState<string | null>(null);
   const lostNameRef = useRef<string | null>(null);
   const [lost, setLost] = useState<{ kid: Customer; pairs: number } | null>(null);
-  const [puzzle, setPuzzle] = useState<{ image: string; size: PuzzleSize } | null>(null);
+  const [puzzle, setPuzzle] = useState<{ image: string; size: PuzzleLevel } | null>(null);
+  const [tag, setTag] = useState<{ player: TagPlayer; others: TagPlayer[] } | null>(null);
   const shopRef = useRef(false);
   const truckOpenRef = useRef<VendorKind | null>(null);
-  shopRef.current = shop !== null || puzzle !== null;
+  shopRef.current = shop !== null || puzzle !== null || tag !== null;
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [unlockAsk, setUnlockAsk] = useState<PieceId | null>(null);
@@ -679,7 +684,7 @@ export default function PlaygroundPals() {
       unlockAudio();
       sfx.tap();
       setSelectedKid(null);
-      setPuzzle({ image: drawPostcard(park, nameRef.current), size: puzzleSize(park.puzzlesDone) });
+      setPuzzle({ image: drawPostcard(park, nameRef.current), size: puzzleLevel(park.puzzleLevel) });
       return;
     }
     unlockAudio();
@@ -709,16 +714,58 @@ export default function PlaygroundPals() {
   };
 
   // ── Picture puzzle (from the mail carrier) ──
-  const onPuzzleSolved = (smiles: number) => {
+  const puzzleUp = useRef(false);
+  const onPuzzleSolved = (smiles: number, misses: number) => {
     const park = parkRef.current;
-    if (!park) return;
-    finishPuzzle(park, smiles);
+    if (!park || !puzzle) return;
+    const pieces = puzzle.size.cols * puzzle.size.rows;
+    const before = park.puzzleLevel;
+    // Quietly adjusts the next puzzle: harder after a clean solve, easier after a tricky one.
+    puzzleUp.current = finishPuzzle(park, smiles, { pieces, misses }) > before;
     refreshHud();
     save();
   };
   const onPuzzleClose = (solved: boolean) => {
     setPuzzle(null);
-    if (solved) showToast("✉️ What a great postcard! The mail carrier will bring another one soon.");
+    if (solved)
+      showToast(
+        puzzleUp.current
+          ? "🧩 You're a puzzle pro! The next postcard will be a trickier one."
+          : "✉️ What a great postcard! The mail carrier will bring another one soon.",
+      );
+    puzzleUp.current = false;
+  };
+
+  // ── Tag ──
+  const canTag = hud.kids >= 1;
+  function openTag() {
+    const park = parkRef.current;
+    if (!park || park.kids.length < 1) return;
+    unlockAudio();
+    sfx.hello();
+    // She plays as her own kid (the first one she made), and up to four
+    // other kids from the park join in.
+    const me = park.kids.find((k) => k.own) ?? park.kids[0];
+    const others = park.kids
+      .filter((k) => k.id !== me.id)
+      .map((k) => ({ k, r: Math.random() }))
+      .sort((a, b) => a.r - b.r)
+      .slice(0, 4)
+      .map(({ k }) => ({ name: k.name, look: k.look }));
+    // Tag needs a few runners, so friends from the neighborhood fill in.
+    const used = new Set([me.name, ...others.map((o) => o.name)]);
+    const extra = VISITOR_NAMES.filter((n) => !used.has(n)).sort(() => Math.random() - 0.5);
+    while (others.length < 3 && extra.length) others.push({ name: extra.pop()!, look: randomLook() });
+    setTag({ player: { name: me.name, look: me.look }, others });
+  }
+  const onTagFinish = (smiles: number) => {
+    setTag(null);
+    const park = parkRef.current;
+    if (!park) return;
+    const gain = finishTag(park, smiles);
+    refreshHud();
+    save();
+    if (gain > 0) showToast(`🏃 Great game of tag! +${gain} smiles`);
   };
 
   // ── Lost & Found ──
@@ -1443,6 +1490,11 @@ export default function PlaygroundPals() {
               <span className="pg-btn-label">Help {lostName}</span>
             </KitButton>
           )}
+          {canTag && (
+            <KitButton size="sm" variant="neutral" icon={faPersonRunning} className="pg-tag-btn" onClick={openTag}>
+              <span className="pg-btn-label">Tag</span>
+            </KitButton>
+          )}
           <KitButton size="sm" variant="neutral" icon={faFlag} className="pg-goals-btn" onClick={() => setGoalsOpen(true)}>
             <span className="pg-btn-label">Goals</span>
             {goalsReady > 0 && <span className="pg-badge">{goalsReady}</span>}
@@ -1722,10 +1774,11 @@ export default function PlaygroundPals() {
         game={game}
         open={puzzle !== null}
         image={puzzle?.image ?? null}
-        size={puzzle?.size ?? { cols: 2, rows: 2 }}
+        size={puzzle?.size ?? puzzleLevel(0)}
         onSolved={onPuzzleSolved}
         onClose={onPuzzleClose}
       />
+      <TagGame game={game} open={tag !== null} player={tag?.player ?? null} others={tag?.others ?? []} onFinish={onTagFinish} />
       <LostAndFound
         game={game}
         open={lost !== null}
