@@ -1741,3 +1741,24 @@
     border-color: #f87171;
   }
 }
+
+/* Upgrade card for a tapped piece of equipment (shares the kid card layout). */
+.pg-kidcard-portrait.is-piece {
+  background: linear-gradient(180deg, #e0f2fe, #dcfce7);
+}
+.pg-piece-stars {
+  display: inline-flex;
+  gap: 3px;
+  font-size: 0.85rem;
+  color: color-mix(in srgb, var(--dg-muted) 45%, transparent);
+}
+.pg-piece-stars .is-lit {
+  color: #f59e0b;
+}
+.pg-piececard .pg-kidcard-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.pg-piececard .pg-kidcard-actions .dg-btn {
+  white-space: nowrap;
+}

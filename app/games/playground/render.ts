@@ -17,7 +17,7 @@ import {
   starPath,
   type Ctx,
 } from "~/games/towerdefense/art";
-import { CHUNK, COLS, DAY_MS, GATE_TILES, PIECES, ROWS, SPARKLE_MS, TRUCK_W, type KidLook, type PieceId } from "./config";
+import { CHUNK, COLS, MULTI_H, MULTI_LANES, spiralSpec, DAY_MS, GATE_TILES, PIECES, ROWS, SPARKLE_MS, TRUCK_W, type KidLook, type PieceId } from "./config";
 import {
   buyablePlots,
   canPlace,
@@ -728,7 +728,152 @@ function groundShadow(ctx: Ctx, o: P3, x: number, y: number, w: number, h: numbe
   shadow(ctx, c.x, c.y, (w * s) / 2, (h * s) / 2, a);
 }
 
-function drawSlide(ctx: Ctx, o: P3, s: number) {
+/** The slide grows with each upgrade: spiral, taller spiral, then three chutes. */
+function drawSlide(ctx: Ctx, o: P3, s: number, level: number) {
+  if (level <= 0) return drawPlainSlide(ctx, o, s);
+  if (level >= 3) return drawMultiSlide(ctx, o, s);
+  return drawSpiralSlide(ctx, o, s, level);
+}
+
+/** Tower with a deck, roof and front ladder, shared by the upgraded slides. */
+function slideTower(ctx: Ctx, o: P3, s: number, H: number, x0: number, x1: number, roof: string, flag: boolean) {
+  post(ctx, o, x0 + 0.05, 0.25, H + 0.45, s, "#38bdf8");
+  post(ctx, o, x1 - 0.05, 0.25, H + 0.45, s, "#38bdf8");
+  const d0 = toScreen(o.x + x0, o.y + 0.2, H, s);
+  ctx.beginPath();
+  ctx.roundRect(d0.x, d0.y, (x1 - x0) * s, 0.9 * s, s * 0.08);
+  ctx.fillStyle = "#fde68a";
+  ctx.fill();
+  ink(ctx, s, 0.8);
+  const mid = (x0 + x1) / 2;
+  const r0 = toScreen(o.x + mid, o.y + 0.25, H + 0.95, s);
+  const half = (x1 - x0) / 2 + 0.05;
+  ctx.beginPath();
+  ctx.moveTo(r0.x, r0.y);
+  ctx.lineTo(r0.x - half * s, r0.y + 0.42 * s);
+  ctx.lineTo(r0.x + half * s, r0.y + 0.42 * s);
+  ctx.closePath();
+  ctx.fillStyle = roof;
+  ctx.fill();
+  ink(ctx, s, 0.8);
+  if (flag) {
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1.25, s * 0.035);
+    ctx.beginPath();
+    ctx.moveTo(r0.x, r0.y);
+    ctx.lineTo(r0.x, r0.y - 0.45 * s);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(r0.x, r0.y - 0.45 * s);
+    ctx.lineTo(r0.x + 0.32 * s, r0.y - 0.36 * s);
+    ctx.lineTo(r0.x, r0.y - 0.26 * s);
+    ctx.closePath();
+    ctx.fillStyle = "#facc15";
+    ctx.fill();
+    ink(ctx, s, 0.5);
+  }
+  post(ctx, o, x0 + 0.05, 1.05, H + 0.45, s, "#38bdf8");
+  post(ctx, o, x1 - 0.05, 1.05, H + 0.45, s, "#38bdf8");
+  for (const x of [0.35, 0.75]) bar(ctx, o, { x, y: 1.3, z: 0 }, { x, y: 1.1, z: H }, s, METAL, 0.05);
+  const rungs = Math.round(H * 3);
+  for (let i = 1; i < rungs; i++) {
+    const t = i / rungs;
+    bar(ctx, o, { x: 0.35, y: 1.3 - 0.2 * t, z: H * t }, { x: 0.75, y: 1.3 - 0.2 * t, z: H * t }, s, METAL, 0.04);
+  }
+}
+
+function drawSpiralSlide(ctx: Ctx, o: P3, s: number, level: number) {
+  const { H, turns, cx, cy, r, a0 } = spiralSpec(level);
+  groundShadow(ctx, o, 0.55, 0.7, 1.0, 0.9, s);
+  groundShadow(ctx, o, cx, cy + 0.2, 1.3, 1.0, s, 0.14);
+  // The pole and tower go behind the front half of the spiral.
+  const steps = Math.round(turns * 20);
+  const seg: { a: number; b: number; i: number; z0: number; z1: number; depth: number }[] = [];
+  for (let i = 0; i < steps; i++) {
+    const a = a0 + (i / steps) * turns * TAU;
+    const b = a0 + ((i + 1) / steps) * turns * TAU;
+    const z0 = H - (i / steps) * (H - 0.1);
+    const z1 = H - ((i + 1) / steps) * (H - 0.1);
+    seg.push({ a, b, i, z0, z1, depth: Math.sin((a + b) / 2) });
+  }
+  const colors = level >= 2 ? ["#a855f7", "#facc15"] : [PIECES.slide.color, PIECES.slide.color];
+  const pt = (ang: number, rad: number, z: number) => toScreen(o.x + cx + Math.cos(ang) * rad, o.y + cy + Math.sin(ang) * rad * 0.8, z, s);
+  const drawSeg = (g: (typeof seg)[number]) => {
+    const ri = r * 0.35;
+    const ro = r * 1.25;
+    const p1 = pt(g.a, ri, g.z0);
+    const p2 = pt(g.a, ro, g.z0);
+    const p3 = pt(g.b, ro, g.z1);
+    const p4 = pt(g.b, ri, g.z1);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.lineTo(p3.x, p3.y);
+    ctx.lineTo(p4.x, p4.y);
+    ctx.closePath();
+    const c = colors[Math.floor(g.i / 5) % 2];
+    ctx.fillStyle = g.depth < 0 ? shadeHex(c, -0.15) : c;
+    ctx.fill();
+    ctx.strokeStyle = ctx.fillStyle;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // Outline only the outer rim so the chute reads as one smooth curve.
+    ctx.beginPath();
+    ctx.moveTo(p2.x, p2.y);
+    ctx.lineTo(p3.x, p3.y);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1.25, s * 0.042 * 0.7);
+    ctx.stroke();
+  };
+  for (const g of seg) if (g.depth < 0) drawSeg(g);
+  post(ctx, o, cx, cy, H + 0.2, s, "#38bdf8", 0.11);
+  slideTower(ctx, o, s, H, 0.1, 1.0, level >= 2 ? "#a855f7" : "#ef4444", level >= 2);
+  for (const g of seg) if (g.depth >= 0) drawSeg(g);
+  // Run-out at the bottom.
+  const end = pt(a0 + turns * TAU, r * 0.8, 0.1);
+  ctx.beginPath();
+  ctx.ellipse(end.x, end.y + s * 0.18, s * 0.26, s * 0.12, 0, 0, TAU);
+  ctx.fillStyle = colors[0];
+  ctx.fill();
+  ink(ctx, s, 0.6);
+}
+
+function drawMultiSlide(ctx: Ctx, o: P3, s: number) {
+  const H = MULTI_H;
+  groundShadow(ctx, o, 1.0, 0.7, 1.9, 0.9, s);
+  groundShadow(ctx, o, 1.36, 1.9, 1.2, 2.4, s, 0.12);
+  slideTower(ctx, o, s, H, 0.1, 1.9, "#ef4444", true);
+  const cols = ["#ef4444", "#facc15", "#3b82f6"];
+  MULTI_LANES.forEach((lx, i) => {
+    const w = 0.17;
+    const wavy = i === 1;
+    const pts: { l: { x: number; y: number }; r: { x: number; y: number } }[] = [];
+    const n = 16;
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      const y = 1.0 + t * 1.95;
+      let z = H * (1 - t) ** 1.3 + 0.08;
+      if (wavy) z += Math.sin(t * Math.PI * 3) * 0.18 * (1 - t);
+      pts.push({ l: toScreen(o.x + lx - w, o.y + y, z, s), r: toScreen(o.x + lx + w, o.y + y, z, s) });
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0].l.x, pts[0].l.y);
+    for (const p of pts) ctx.lineTo(p.l.x, p.l.y);
+    for (let k = pts.length - 1; k >= 0; k--) ctx.lineTo(pts[k].r.x, pts[k].r.y);
+    ctx.closePath();
+    ctx.fillStyle = cols[i];
+    ctx.fill();
+    ink(ctx, s, 0.8);
+    ctx.beginPath();
+    ctx.moveTo((pts[0].l.x + pts[0].r.x) / 2, pts[0].l.y + 2);
+    for (const p of pts.slice(1, -2)) ctx.lineTo((p.l.x + p.r.x) / 2, p.l.y);
+    ctx.strokeStyle = shadeHex(cols[i], 0.45);
+    ctx.lineWidth = s * 0.06;
+    ctx.stroke();
+  });
+}
+
+function drawPlainSlide(ctx: Ctx, o: P3, s: number) {
   const C = PIECES.slide.color;
   groundShadow(ctx, o, 0.55, 0.7, 1.0, 0.9, s);
   groundShadow(ctx, o, 1.45, 1.8, 0.8, 2.4, s, 0.12);
@@ -1710,7 +1855,92 @@ function drawBigPondLife(ctx: Ctx, o: P3, s: number, t: number, g: DecorGroup) {
   }
 }
 
-export function drawPiece(ctx: Ctx, type: PieceId, x: number, y: number, s: number, park: Park | null, piece: Piece | null, t = 0) {
+export function drawPiece(
+  ctx: Ctx,
+  type: PieceId,
+  x: number,
+  y: number,
+  s: number,
+  park: Park | null,
+  piece: Piece | null,
+  t = 0,
+  levelOverride?: number,
+) {
+  const level = levelOverride ?? piece?.level ?? 0;
+  drawPieceArt(ctx, type, x, y, s, park, piece, t, level);
+  if (level > 0) drawLevelTrim(ctx, type, x, y, s, t, level);
+}
+
+/** Upgrade dressing: a star plaque, bunting at level 2, golden twinkles at level 3. */
+function drawLevelTrim(ctx: Ctx, type: PieceId, x: number, y: number, s: number, t: number, level: number) {
+  const d = PIECES[type];
+  const top = ICON_HEIGHT[type] * 0.85 + (type === "slide" && level === 2 ? 0.5 : 0);
+  if (level >= 2 && type !== "slide") {
+    const a = toScreen(x + 0.08, y + 0.2, top, s);
+    const b = toScreen(x + d.w - 0.08, y + 0.2, top, s);
+    const sag = s * 0.22;
+    const midY = (a.y + b.y) / 2 + sag;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1, s * 0.025);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.quadraticCurveTo((a.x + b.x) / 2, midY + sag, b.x, b.y);
+    ctx.stroke();
+    const flags = Math.max(3, Math.round(d.w * 3));
+    const cols = ["#ef4444", "#facc15", "#22c55e", "#3b82f6", "#a855f7"];
+    for (let i = 1; i < flags; i++) {
+      const u = i / flags;
+      const fx = a.x + (b.x - a.x) * u;
+      const fy = (1 - u) * (1 - u) * a.y + 2 * u * (1 - u) * (midY + sag) + u * u * b.y;
+      ctx.beginPath();
+      ctx.moveTo(fx - s * 0.09, fy);
+      ctx.lineTo(fx + s * 0.09, fy);
+      ctx.lineTo(fx, fy + s * 0.2);
+      ctx.closePath();
+      ctx.fillStyle = cols[i % cols.length];
+      ctx.fill();
+      ink(ctx, s, 0.35);
+    }
+  }
+  if (level >= 3) {
+    for (let i = 0; i < 3; i++) {
+      const ph = t / 500 + i * 2.1;
+      const tw = (Math.sin(ph) + 1) / 2;
+      if (tw < 0.25) continue;
+      const p = toScreen(x + d.w * (0.15 + 0.35 * i), y + 0.3 + (i % 2) * 0.4, top * (0.5 + 0.3 * (i % 2)) + 0.2, s);
+      starPath(ctx, p.x, p.y, s * 0.12 * tw, ph * 0.2);
+      ctx.fillStyle = "#fde047";
+      ctx.fill();
+      ink(ctx, s, 0.35);
+    }
+  }
+  // Star plaque at the front corner.
+  const pl = toScreen(x + d.w - 0.12, y + d.h - 0.05, 0, s);
+  const w = s * (0.2 + 0.2 * level);
+  const h = s * 0.26;
+  ctx.beginPath();
+  ctx.roundRect(pl.x - w, pl.y - h, w, h, h / 2);
+  ctx.fillStyle = level >= 3 ? "#f59e0b" : "#7c3aed";
+  ctx.fill();
+  ink(ctx, s, 0.45);
+  for (let i = 0; i < level; i++) {
+    starPath(ctx, pl.x - w + s * 0.2 + i * s * 0.2, pl.y - h / 2, s * 0.08);
+    ctx.fillStyle = level >= 3 ? "#ffffff" : "#fde047";
+    ctx.fill();
+  }
+}
+
+function drawPieceArt(
+  ctx: Ctx,
+  type: PieceId,
+  x: number,
+  y: number,
+  s: number,
+  park: Park | null,
+  piece: Piece | null,
+  t: number,
+  level: number,
+) {
   const o = { x, y, z: 0 };
   const group = park && piece ? decorGroups(park).byUid.get(piece.uid) : undefined;
   if (group) {
@@ -1720,7 +1950,7 @@ export function drawPiece(ctx: Ctx, type: PieceId, x: number, y: number, s: numb
   }
   switch (type) {
     case "slide":
-      return drawSlide(ctx, o, s);
+      return drawSlide(ctx, o, s, level);
     case "swings":
       return drawSwings(ctx, o, s, park, piece);
     case "jungle":
@@ -1775,16 +2005,16 @@ const ICON_HEIGHT: Record<PieceId, number> = {
 };
 
 /** Draw a piece centred in a size x size box, for the tray. */
-export function drawPieceIcon(ctx: Ctx, type: PieceId, size: number) {
+export function drawPieceIcon(ctx: Ctx, type: PieceId, size: number, level = 0) {
   const d = PIECES[type];
-  const tall = ICON_HEIGHT[type];
+  const tall = ICON_HEIGHT[type] + (type === "slide" && level === 2 ? 0.5 : 0) + (level >= 2 && type !== "slide" ? 0.3 : 0);
   const s = Math.min(size / (d.w + 0.3), size / (d.h + tall + 0.2));
   ctx.save();
   const w = d.w * s;
   const h = (d.h + tall) * s;
   // Shift so the piece's footprint + height is centred.
   ctx.translate((size - w) / 2, (size - h) / 2 + tall * s - TOP * s);
-  drawPiece(ctx, type, 0, 0, s, null, null, 0);
+  drawPiece(ctx, type, 0, 0, s, null, null, 0, level);
   ctx.restore();
 }
 

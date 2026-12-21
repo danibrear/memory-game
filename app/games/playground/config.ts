@@ -18,8 +18,12 @@ export const START_CHUNKS: ReadonlyArray<readonly [number, number]> = [
 ];
 /** Top-left tile of the starting park (older, smaller saves are moved here). */
 export const START_ORIGIN = { x: 16, y: 16 };
-/** Price of the next plot, given how many have been bought already. */
-export const landPrice = (bought: number) => 60 + 40 * bought + 6 * bought * bought;
+/**
+ * Price of the next plot, given how many have been bought already. It grows
+ * faster and faster, so a big park is something to save up for and weigh
+ * against upgrades.
+ */
+export const landPrice = (bought: number) => Math.round((80 * 1.32 ** bought + 40 * bought) / 10) * 10;
 
 /** Tiles in the bottom row that make up the gate. Nothing can be built there. */
 export const GATE_TILES: ReadonlyArray<readonly [number, number]> = [
@@ -218,3 +222,62 @@ export const VISITOR_NAMES = [
 ];
 
 export const NAME_MAX = 14;
+
+// ─── Upgrades ─────────────────────────────────────────────────────────────────
+// Every piece of play or rest equipment can be upgraded a few times. Each level
+// is worth more smiles per go and draws kids more, and each costs a lot more
+// than the last, so upgrading competes with building and buying land.
+
+export const MAX_LEVEL = 3;
+/** Upgrade price as a multiple of the piece's build price, for levels 1, 2, 3. */
+export const UPGRADE_COST = [10, 30, 80] as const;
+/** Extra fun per level, as a share of the piece's own fun. */
+export const UPGRADE_FUN = 0.5;
+
+/** Names for each level, where a piece gets its own (others use Super / Mega / Golden). */
+const TIER_NAMES: Partial<Record<PieceId, [string, string, string]>> = {
+  slide: ["Spiral Slide", "Super Spiral", "Mega Multi-Slide"],
+  swings: ["Super Swings", "Sky-High Swings", "Golden Swings"],
+  jungle: ["Super Jungle Gym", "Treetop Gym", "Adventure Fort"],
+  sandbox: ["Sand Castle Box", "Beach Box", "Golden Sandbox"],
+  bench: ["Comfy Bench", "Cushy Bench", "Royal Bench"],
+  merry: ["Super Spinner", "Twirly Whirl", "Golden Merry-Go-Round"],
+};
+
+export const canUpgrade = (type: PieceId) => PIECES[type].kind !== "decor";
+
+export function levelName(type: PieceId, level: number) {
+  const d = PIECES[type];
+  if (level <= 0) return d.name;
+  const own = TIER_NAMES[type];
+  if (own) return own[Math.min(level, MAX_LEVEL) - 1];
+  return `${["Super", "Mega", "Golden"][Math.min(level, MAX_LEVEL) - 1]} ${d.name}`;
+}
+
+/** Smiles to go from `level` to `level + 1`. */
+export function upgradeCost(type: PieceId, level: number) {
+  const mult = UPGRADE_COST[Math.min(level, MAX_LEVEL - 1)];
+  return Math.ceil((PIECES[type].build * mult) / 5) * 5;
+}
+
+/** Smiles spent on upgrades to reach `level`. */
+export function upgradeSpent(type: PieceId, level: number) {
+  let sum = 0;
+  for (let l = 0; l < level; l++) sum += upgradeCost(type, l);
+  return sum;
+}
+
+/** Kids on a piece at once at a level (the Mega Multi-Slide has three chutes). */
+export const capacityAt = (type: PieceId, level: number) => (type === "slide" && level >= 3 ? 3 : PIECES[type].capacity);
+
+/** Where a spiral slide's chute is, for drawing and for the kids riding it. */
+export function spiralSpec(level: number) {
+  const H = level >= 2 ? 1.85 : 1.35;
+  const turns = level >= 2 ? 2.5 : 1.5;
+  return { H, turns, cx: 1.4, cy: 1.95, r: 0.5, a0: -Math.PI / 2 };
+}
+
+/** Lane centers of the Mega Multi-Slide's three chutes. */
+export const MULTI_LANES = [0.98, 1.36, 1.74];
+export const MULTI_H = 1.55;
+

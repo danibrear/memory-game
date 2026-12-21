@@ -524,3 +524,55 @@ describe("growing together", () => {
     expect(groupSize(park, p1.uid)).toBe(1);
   });
 });
+
+describe("upgrades", () => {
+  it("costs more each level, keeps its level through saves, and refunds part of it", async () => {
+    const { upgradePiece, refundFor, removePiece, placePiece, pieceName } = await import("./engine");
+    const { upgradeCost, capacityAt, MAX_LEVEL, landPrice } = await import("./config");
+    const park = emptyPark();
+    park.smiles = 100_000;
+    const slide = placePiece(park, "slide", 18, 18)!;
+    const costs = [0, 1, 2].map((l) => upgradeCost("slide", l));
+    expect(costs[1]).toBeGreaterThan(costs[0] * 2);
+    expect(costs[2]).toBeGreaterThan(costs[1] * 2);
+    const before = park.smiles;
+    expect(upgradePiece(park, slide.uid)).toBe(true);
+    expect(park.smiles).toBe(before - costs[0]);
+    expect(pieceName(slide)).toBe("Spiral Slide");
+    upgradePiece(park, slide.uid);
+    upgradePiece(park, slide.uid);
+    expect(slide.level).toBe(MAX_LEVEL);
+    expect(pieceName(slide)).toBe("Mega Multi-Slide");
+    expect(slide.users).toHaveLength(capacityAt("slide", 3));
+    expect(upgradePiece(park, slide.uid)).toBe(false);
+    expect(park.upgrades).toBe(3);
+    const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
+    expect(back.pieces.find((p) => p.uid === slide.uid)?.level).toBe(3);
+    expect(back.pieces.find((p) => p.uid === slide.uid)?.users).toHaveLength(3);
+    expect(refundFor("slide", 3)).toBeGreaterThan(refundFor("slide", 0) * 10);
+    const s0 = park.smiles;
+    removePiece(park, slide.uid);
+    expect(park.smiles).toBe(s0 + refundFor("slide", 3));
+    // Decorations don't upgrade.
+    park.unlocked.push("flowers");
+    const f = placePiece(park, "flowers", 30, 18)!;
+    expect(upgradePiece(park, f.uid)).toBe(false);
+    // Land gets steeply more expensive.
+    expect(landPrice(10) - landPrice(9)).toBeGreaterThan(landPrice(2) - landPrice(1));
+  });
+
+  it("kids still ride every slide level all the way down", async () => {
+    const { upgradePiece, placePiece } = await import("./engine");
+    for (const level of [1, 2, 3]) {
+      const park = emptyPark();
+      park.smiles = 100_000;
+      park.pieces.length = 0;
+      const slide = placePiece(park, "slide", 20, 20)!;
+      for (let i = 0; i < level; i++) upgradePiece(park, slide.uid);
+      for (let i = 0; i < 4; i++) addKid(park, { name: `K${i}`, look: randomLook(), own: true, inside: true });
+      const plays0 = park.totalPlays;
+      run(park, 120_000);
+      expect(park.totalPlays).toBeGreaterThan(plays0);
+    }
+  });
+});

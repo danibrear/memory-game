@@ -26,6 +26,7 @@ import {
   faPlay,
   faRoad,
   faStar,
+  faArrowUp,
   faTrashCan,
   faTriangleExclamation,
   faUserPlus,
@@ -65,6 +66,10 @@ import {
   TRUCK_PARK_X,
   TRUCK_W,
   VISITOR_NAMES,
+  MAX_LEVEL,
+  canUpgrade,
+  levelName,
+  upgradeCost,
   type HairStyle,
   type KidLook,
   type PieceId,
@@ -92,6 +97,7 @@ import {
   parkStars,
   offlineSmiles,
   pieceAt,
+  upgradePiece,
   pieceByUid,
   placePiece,
   randomLook,
@@ -219,7 +225,7 @@ function cx(...parts: (string | false | null | undefined)[]) {
 }
 
 const HINTS: Record<Tool["kind"], string> = {
-  look: "Tap a kid to say hi. Drag to look around, and pinch or use the + and − buttons to zoom.",
+  look: "Tap a kid to say hi, or tap equipment to upgrade it. Drag to look around, and pinch or use the + and − buttons to zoom.",
   piece: "Click the grass to build one. Click it again in the tray when you're done.",
   path: "Tap or drag to draw paths for free. Kids love walking on them! To erase a path, use Remove.",
   move: "Tap something to pick it up, then tap where it should go. Moving is free.",
@@ -232,7 +238,7 @@ const TOUCH_PIECE_HINT = "Tap where it should go to see it there, then press Bui
 
 // ─── Small pieces of UI ───────────────────────────────────────────────────────
 
-function PieceIcon({ type, size = 56 }: { type: PieceId; size?: number }) {
+function PieceIcon({ type, size = 56, level = 0 }: { type: PieceId; size?: number; level?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
@@ -242,8 +248,8 @@ function PieceIcon({ type, size = 56 }: { type: PieceId; size?: number }) {
     c.height = size * dpr;
     const ctx = c.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawPieceIcon(ctx, type, size);
-  }, [type, size]);
+    drawPieceIcon(ctx, type, size, level);
+  }, [type, size, level]);
   return <canvas ref={ref} style={{ width: size, height: size }} aria-hidden />;
 }
 
@@ -337,6 +343,8 @@ export default function PlaygroundPals() {
   const truckOpenRef = useRef<VendorKind | null>(null);
   shopRef.current = shop !== null || puzzle !== null || tag !== null;
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
+  /** Equipment tapped in Look mode, to show its upgrade card. */
+  const [selectedPiece, setSelectedPiece] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   /** The kid as the creator opened, to tell whether anything changed. */
   const draftStart = useRef("");
@@ -781,6 +789,27 @@ export default function PlaygroundPals() {
     puzzleUp.current = false;
   };
 
+  // ── Upgrades ──
+  const upgradeSelected = (uid: number) => {
+    const park = parkRef.current;
+    const piece = park ? pieceByUid(park, uid) : null;
+    if (!park || !piece) return;
+    const cost = upgradeCost(piece.type, piece.level);
+    if (park.smiles < cost) {
+      sfx.nope();
+      showToast(`You need ${cost - park.smiles} more smiles to upgrade the ${levelName(piece.type, piece.level)}.`);
+      return;
+    }
+    const before = levelName(piece.type, piece.level);
+    if (!upgradePiece(park, uid)) return;
+    sfx.unlock();
+    const d = PIECES[piece.type];
+    park.floaters.push({ x: piece.x + d.w / 2, y: piece.y + d.h / 2, z: 1.6, text: "⭐", ms: 0 });
+    showToast(`⭐ The ${before} is now the ${levelName(piece.type, piece.level)}!`);
+    refreshHud();
+    save();
+  };
+
   // ── Tag ──
   const canTag = hud.kids >= 1;
   function openTag() {
@@ -859,7 +888,10 @@ export default function PlaygroundPals() {
     pendingRef.current = null;
     setPendingState(null);
     overlayRef.current = { kind: "none" };
-    if (next.kind !== "look") setSelectedKid(null);
+    if (next.kind !== "look") {
+      setSelectedKid(null);
+      setSelectedPiece(null);
+    }
   };
 
   useEffect(() => {
@@ -1358,11 +1390,18 @@ export default function PlaygroundPals() {
           askPlot(plot.cx, plot.cy);
         } else {
           const kid = kidAtPoint(park, p.px, p.py, cell);
+          const piece = kid ? null : pieceAt(park, p.x, p.y);
           if (kid?.lost) {
             openLost(kid.id);
+          } else if (piece && canUpgrade(piece.type)) {
+            // Tapping equipment shows how it can be upgraded.
+            sfx.tap();
+            setSelectedKid(null);
+            setSelectedPiece(piece.uid);
           } else {
             if (kid) sfx.tap();
             setSelectedKid(kid ? kid.id : null);
+            setSelectedPiece(null);
           }
         }
       }
@@ -1596,6 +1635,7 @@ export default function PlaygroundPals() {
   }
 
   const sel = selectedKid !== null && park ? kidById(park, selectedKid) : null;
+  const selPiece = !sel && selectedPiece !== null && park ? pieceByUid(park, selectedPiece) : null;
   const upcoming = park ? nextUnlock(park) : null;
   const stars = park ? parkStars(park) : 1;
   const score = park ? parkScore(park) : 0;
@@ -1716,6 +1756,38 @@ export default function PlaygroundPals() {
                   onClick={confirmPending}>
                   Build · {PIECES[pending.type].build} 😊
                 </KitButton>
+              </div>
+            )}
+            {selPiece && (
+              <div className="pg-kidcard pg-piececard" key={`${selPiece.uid}-${selPiece.level}`}>
+                <div className="pg-kidcard-portrait is-piece">
+                  <PieceIcon type={selPiece.type} level={selPiece.level} size={64} />
+                </div>
+                <div className="pg-kidcard-body">
+                  <strong>{levelName(selPiece.type, selPiece.level)}</strong>
+                  <span className="pg-piece-stars" aria-label={`Level ${selPiece.level} of ${MAX_LEVEL}`}>
+                    {Array.from({ length: MAX_LEVEL }, (_, i) => (
+                      <FontAwesomeIcon key={i} icon={faStar} className={cx(i < selPiece.level && "is-lit")} />
+                    ))}
+                  </span>
+                  <span className="pg-kidcard-doing">
+                    {selPiece.level < MAX_LEVEL
+                      ? `Next: ${levelName(selPiece.type, selPiece.level + 1)} (more smiles!)`
+                      : "Fully upgraded! 🎉"}
+                  </span>
+                </div>
+                <div className="pg-kidcard-actions">
+                  {selPiece.level < MAX_LEVEL && (
+                    <KitButton
+                      size="sm"
+                      icon={faArrowUp}
+                      variant={hud.smiles >= upgradeCost(selPiece.type, selPiece.level) ? undefined : "neutral"}
+                      onClick={() => upgradeSelected(selPiece.uid)}>
+                      Upgrade · {upgradeCost(selPiece.type, selPiece.level)} 😊
+                    </KitButton>
+                  )}
+                  <KitButton round size="sm" variant="neutral" icon={faXmark} aria-label="Close" onClick={() => setSelectedPiece(null)} />
+                </div>
               </div>
             )}
             {sel && (

@@ -44,6 +44,16 @@ import {
   SUPER_STAR_CHANCE,
   landPrice,
   VISITOR_NAMES,
+  MULTI_H,
+  MULTI_LANES,
+  spiralSpec,
+  canUpgrade,
+  capacityAt,
+  levelName,
+  MAX_LEVEL,
+  UPGRADE_FUN,
+  upgradeCost,
+  upgradeSpent,
   VISITOR_SPAWN_MS,
   WAIT_FOR_PARTNER_MS,
   WALK_SPEED,
@@ -91,6 +101,8 @@ export interface Piece {
   queue: number[];
   /** Spin angle for the merry-go-round. */
   spin: number;
+  /** Upgrade level, 0 to MAX_LEVEL. */
+  level: number;
 }
 
 export type Pose =
@@ -254,6 +266,8 @@ export interface Park {
   icecreamsServed: number;
   balloonsMade: number;
   puzzlesDone: number;
+  /** Upgrades bought, ever. */
+  upgrades: number;
   /** Step on the picture puzzle ladder (see puzzle.ts). */
   puzzleLevel: number;
   /** park.time when a kid next loses their toys. */
@@ -485,6 +499,7 @@ export function placePiece(park: Park, type: PieceId, x: number, y: number, free
     users: Array.from({ length: d.capacity }, () => null),
     queue: [],
     spin: 0,
+    level: 0,
   };
   park.pieces.push(piece);
   // Paths under equipment stay put, so taking it away again brings them back.
@@ -508,7 +523,26 @@ function evict(park: Park, piece: Piece) {
   }
 }
 
-export const refundFor = (type: PieceId) => Math.floor(PIECES[type].build * REFUND);
+/** Smiles back when a piece is taken away: half of what it cost, upgrades included. */
+export const refundFor = (type: PieceId, level = 0) => Math.floor((PIECES[type].build + upgradeSpent(type, level)) * REFUND);
+
+/** The piece's name at its level, e.g. "Spiral Slide". */
+export const pieceName = (p: Piece) => levelName(p.type, p.level);
+
+/** Upgrade a piece one level. Returns false if it's maxed out or too pricey. */
+export function upgradePiece(park: Park, uid: number) {
+  const p = pieceByUid(park, uid);
+  if (!p || !canUpgrade(p.type) || p.level >= MAX_LEVEL) return false;
+  const cost = upgradeCost(p.type, p.level);
+  if (park.smiles < cost) return false;
+  park.smiles -= cost;
+  p.level++;
+  park.upgrades++;
+  const cap = capacityAt(p.type, p.level);
+  while (p.users.length < cap) p.users.push(null);
+  park.version++;
+  return true;
+}
 
 /** Take a piece away and give back part of its cost. Returns the refund, or -1. */
 export function removePiece(park: Park, uid: number): number {
@@ -516,7 +550,7 @@ export function removePiece(park: Park, uid: number): number {
   if (!piece) return -1;
   evict(park, piece);
   park.pieces = park.pieces.filter((p) => p !== piece);
-  const back = refundFor(piece.type);
+  const back = refundFor(piece.type, piece.level);
   park.smiles += back;
   afterBuild(park);
   return back;
@@ -545,7 +579,7 @@ export function inRect(park: Park, r: Rect) {
   });
   let paths = 0;
   for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) paths += park.paths[idx(x, y)];
-  const refund = pieces.reduce((sum, p) => sum + refundFor(p.type), 0);
+  const refund = pieces.reduce((sum, p) => sum + refundFor(p.type, p.level), 0);
   return { pieces, paths, refund };
 }
 
@@ -554,7 +588,7 @@ export function removeInRect(park: Park, r: Rect) {
   const found = inRect(park, r);
   for (const p of found.pieces) {
     evict(park, p);
-    park.smiles += refundFor(p.type);
+    park.smiles += refundFor(p.type, p.level);
   }
   const gone = new Set(found.pieces);
   park.pieces = park.pieces.filter((p) => !gone.has(p));
@@ -587,12 +621,12 @@ export function setPath(park: Park, x: number, y: number, on: boolean): boolean 
 
 /** Where everything stood: enough to put the layout back exactly. */
 export interface Layout {
-  pieces: { uid: number; type: PieceId; x: number; y: number }[];
+  pieces: { uid: number; type: PieceId; x: number; y: number; level: number }[];
   paths: number[];
 }
 
 export function snapshotLayout(park: Park): Layout {
-  return { pieces: park.pieces.map(({ uid, type, x, y }) => ({ uid, type, x, y })), paths: [...park.paths] };
+  return { pieces: park.pieces.map(({ uid, type, x, y, level }) => ({ uid, type, x, y, level })), paths: [...park.paths] };
 }
 
 export function sameLayout(a: Layout, b: Layout) {
@@ -619,7 +653,7 @@ export function restoreLayout(park: Park, l: Layout) {
     if (have.has(w.uid)) continue;
     park.pieces.push({
       ...w,
-      users: Array.from({ length: PIECES[w.type].capacity }, () => null),
+      users: Array.from({ length: capacityAt(w.type, w.level) }, () => null),
       queue: [],
       spin: 0,
     });
@@ -706,7 +740,7 @@ export function decorGroups(park: Park): DecorGroups {
 export const groupSize = (park: Park, uid: number) => decorGroups(park).byUid.get(uid)?.uids.length ?? 1;
 
 export function funRating(park: Park) {
-  const base = park.pieces.reduce((sum, p) => sum + PIECES[p.type].fun, 0);
+  const base = park.pieces.reduce((sum, p) => sum + PIECES[p.type].fun * (1 + p.level * UPGRADE_FUN), 0);
   let bonus = 0;
   for (const g of decorGroups(park).groups) bonus += g.uids.length * PIECES[g.type].fun * MERGE_BONUS;
   return base + bonus;
@@ -966,7 +1000,45 @@ function seatOf(piece: Piece, slot: number): Seat | null {
 }
 
 /** Climbing routes for slide and jungle gym (local tile coords, ms). */
-function routeFor(piece: Piece, dur: number): Frame[] {
+function routeFor(piece: Piece, dur: number, slot = 0): Frame[] {
+  if (piece.type === "slide" && piece.level >= 3) {
+    // Mega Multi-Slide: up the ladder, across the deck to your chute, whee!
+    const lx = MULTI_LANES[Math.max(0, slot) % MULTI_LANES.length];
+    const H = MULTI_H;
+    return [
+      { x: 0.55, y: 1.35, z: 0, at: 0, pose: "climb" },
+      { x: 0.55, y: 1.0, z: H - 0.1, at: dur * 0.3, pose: "climb" },
+      { x: lx, y: 0.7, z: H + 0.05, at: dur * 0.42, pose: "walk" },
+      { x: lx, y: 0.95, z: H, at: dur * 0.5, pose: "slide" },
+      { x: lx, y: 2.75, z: 0.1, at: dur * 0.82, pose: "slide" },
+      { x: lx, y: 3.35, z: 0, at: dur * 0.9, pose: "wave" },
+      { x: lx, y: 3.4, z: 0, at: dur, pose: "stand" },
+    ];
+  }
+  if (piece.type === "slide" && piece.level >= 1) {
+    // Spiral: round and round the pole on the way down.
+    const sp = spiralSpec(piece.level);
+    const out: Frame[] = [
+      { x: 0.55, y: 1.35, z: 0, at: 0, pose: "climb" },
+      { x: 0.55, y: 1.0, z: sp.H - 0.1, at: dur * 0.3, pose: "climb" },
+      { x: 0.75, y: 0.75, z: sp.H + 0.05, at: dur * 0.38, pose: "sit" },
+    ];
+    const steps = Math.round(sp.turns * 8);
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const ang = sp.a0 + u * sp.turns * Math.PI * 2;
+      out.push({
+        x: sp.cx + Math.cos(ang) * sp.r * 0.8,
+        y: sp.cy + Math.sin(ang) * sp.r * 0.8 * 0.8,
+        z: sp.H - u * (sp.H - 0.1) + 0.05,
+        at: dur * (0.45 + u * 0.4),
+        pose: "slide",
+      });
+    }
+    out.push({ x: sp.cx, y: 3.3, z: 0, at: dur * 0.92, pose: "wave" });
+    out.push({ x: sp.cx, y: 3.4, z: 0, at: dur, pose: "stand" });
+    return out;
+  }
   if (piece.type === "slide") {
     // Ladder at the back left, platform, chute down the right toward the front.
     return [
@@ -1073,7 +1145,7 @@ function playFrames(k: Kid, piece: Piece, slot: number): Frame[] {
       { x: exit.x, y: exit.y, z: 0, at: dur + 380, pose: "stand" },
     ];
   }
-  const route = routeFor(piece, dur).map((f) => ({ ...f, ...localToWorld(piece, f) }));
+  const route = routeFor(piece, dur, slot).map((f) => ({ ...f, ...localToWorld(piece, f) }));
   const first: Frame = { x: back.x, y: back.y, z: 0, at: 0, pose: "walk" };
   // Shift the route so the first step is a short walk to the ladder.
   const lead = 450;
@@ -1228,8 +1300,8 @@ function choose(park: Park, k: Kid) {
     const dist = Math.hypot(p.x + d.w / 2 - here.x, p.y + d.h / 2 - here.y);
     let score =
       d.kind === "rest"
-        ? (1 - k.energy) * 9 + rand() * 2 + d.fun
-        : d.fun + rand() * 2.5 - (tired ? 3 : 0) + (k.favorite === p.type ? 3 : 0);
+        ? (1 - k.energy) * 9 + rand() * 2 + d.fun + p.level
+        : d.fun + p.level + rand() * 2.5 - (tired ? 3 : 0) + (k.favorite === p.type ? 3 : 0);
     score -= dist * 0.12;
     if (k.recent.includes(p.type)) score -= 2.5;
     if (free < 0) score -= 1.5 * (p.queue.length + 1);
@@ -1296,7 +1368,7 @@ function finishPlay(park: Park, k: Kid, ev: StepEvents) {
       k.plays++;
       park.totalPlays++;
       ev.plays++;
-      const raw = (d.smiles + (k.favorite === p.type ? 1 : 0)) * smileMultiplier(park) + park.smileFrac;
+      const raw = (d.smiles + p.level + (k.favorite === p.type ? 1 : 0)) * smileMultiplier(park) + park.smileFrac;
       const gain = Math.floor(raw);
       park.smileFrac = raw - gain;
       park.smiles += gain;
@@ -1316,10 +1388,16 @@ function finishPlay(park: Park, k: Kid, ev: StepEvents) {
       }
       if (rand() < 0.45) say(k, k.favorite === p.type ? "💖" : pick(["😄", "🤩", "😁", "🥳"]));
     } else if (p.type === "icecream") {
-      park.smiles += d.smiles;
-      park.totalSmiles += d.smiles;
-      ev.smiles += d.smiles;
+      park.smiles += d.smiles + p.level;
+      park.totalSmiles += d.smiles + p.level;
+      ev.smiles += d.smiles + p.level;
       say(k, "🍦");
+    } else if (p.level > 0) {
+      // Upgraded rest spots make kids happy too.
+      park.smiles += p.level;
+      park.totalSmiles += p.level;
+      ev.smiles += p.level;
+      park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${p.level}`, ms: 0 });
     }
   }
   k.target = null;
@@ -1833,6 +1911,7 @@ export function emptyPark(): Park {
     balloonsMade: 0,
     puzzlesDone: 0,
     puzzleLevel: 0,
+    upgrades: 0,
     nextLost: LOST_FIRST_MS,
     toysFound: 0,
   };
@@ -1865,7 +1944,7 @@ export interface SavedPark {
   v: 1 | 2 | 3;
   /** Grid width when saved (v1 parks were 16 wide), for converting path indexes. */
   cols?: number;
-  pieces: { uid: number; type: PieceId; x: number; y: number }[];
+  pieces: { uid: number; type: PieceId; x: number; y: number; level?: number }[];
   /** Painted path tile indexes. */
   paths: number[];
   kids: SavedKid[];
@@ -1888,13 +1967,14 @@ export interface SavedPark {
   toysFound?: number;
   puzzlesDone?: number;
   puzzleLevel?: number;
+  upgrades?: number;
 }
 
 export function serialize(park: Park, now: number): SavedPark {
   return {
     v: 3,
     cols: COLS,
-    pieces: park.pieces.map(({ uid, type, x, y }) => ({ uid, type, x, y })),
+    pieces: park.pieces.map(({ uid, type, x, y, level }) => (level ? { uid, type, x, y, level } : { uid, type, x, y })),
     paths: park.paths.flatMap((v, i) => (v ? [i] : [])),
     kids: park.kids
       .filter((k) => k.own)
@@ -1917,6 +1997,7 @@ export function serialize(park: Park, now: number): SavedPark {
     toysFound: park.toysFound,
     puzzlesDone: park.puzzlesDone,
     puzzleLevel: park.puzzleLevel,
+    upgrades: park.upgrades,
   };
 }
 
@@ -1943,6 +2024,7 @@ export function deserialize(saved: SavedPark): Park {
   park.toysFound = saved.toysFound ?? 0;
   park.puzzlesDone = saved.puzzlesDone ?? 0;
   park.puzzleLevel = clampPuzzleLevel(saved.puzzleLevel ?? startingPuzzleLevel(park.puzzlesDone));
+  park.upgrades = saved.upgrades ?? 0;
   const oldCols = saved.cols ?? 16;
   for (const i of saved.paths ?? []) {
     const x = (i % oldCols) + ox;
@@ -1956,15 +2038,16 @@ export function deserialize(saved: SavedPark): Park {
   for (const sp of saved.pieces ?? []) {
     const p = { ...sp, x: sp.x + ox, y: sp.y + oy };
     if (!(p.type in PIECES) || !canPlace(park, p.type, p.x, p.y)) continue;
-    const d = PIECES[p.type];
+    const level = canUpgrade(p.type) ? Math.max(0, Math.min(MAX_LEVEL, Math.round(sp.level ?? 0))) : 0;
     park.pieces.push({
       uid: p.uid,
       type: p.type,
       x: p.x,
       y: p.y,
-      users: Array.from({ length: d.capacity }, () => null),
+      users: Array.from({ length: capacityAt(p.type, level) }, () => null),
       queue: [],
       spin: 0,
+      level,
     });
     park.nextUid = Math.max(park.nextUid, p.uid + 1);
     rebuildOcc(park);
