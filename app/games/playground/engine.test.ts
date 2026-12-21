@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { mulberry32 } from "~/games/towerdefense/art";
-import { COLS, OFFLINE_CAP_MIN, ROWS } from "./config";
+import { CHUNK, COLS, GATE_TILES, OFFLINE_CAP_MIN, START_ORIGIN, landPrice } from "./config";
+import { activeGoals, claimGift, claimGoal, giftReady, giftValue } from "./goals";
 import {
   addKid,
+  buyPlot,
+  buyablePlots,
+  collectSparkle,
+  nextLandPrice,
+  owns,
+  parkStars,
+  smileMultiplier,
   canPlace,
   createPark,
   deserialize,
@@ -24,6 +32,11 @@ import {
   type Park,
 } from "./engine";
 
+// The starting park is a 24x16 patch whose top-left tile is START_ORIGIN.
+const O = START_ORIGIN;
+const W = 24;
+const H = 16;
+
 function run(park: Park, ms: number) {
   for (let t = 0; t < ms; t += 50) step(park, 50);
 }
@@ -31,33 +44,34 @@ function run(park: Park, ms: number) {
 beforeEach(() => setRandom(mulberry32(42)));
 
 describe("building", () => {
-  it("blocks overlaps, the gate and the edges", () => {
+  it("blocks overlaps, the gate and land you don't own", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    expect(placePiece(park, "jungle", 0, 0)).not.toBeNull();
-    expect(canPlace(park, "sandbox", 2, 2)).toBe(false);
-    expect(canPlace(park, "sandbox", 3, 0)).toBe(true);
-    expect(canPlace(park, "swings", COLS - 2, 0)).toBe(false);
-    expect(canPlace(park, "bench", 11, ROWS - 1)).toBe(false);
+    expect(placePiece(park, "jungle", O.x, O.y)).not.toBeNull();
+    expect(canPlace(park, "sandbox", O.x + 2, O.y + 2)).toBe(false);
+    expect(canPlace(park, "sandbox", O.x + 3, O.y)).toBe(true);
+    expect(canPlace(park, "swings", O.x + W - 2, O.y)).toBe(false); // runs off the owned land
+    expect(canPlace(park, "bench", O.x - 1, O.y)).toBe(false); // land not bought yet
+    expect(canPlace(park, "bench", GATE_TILES[0][0], GATE_TILES[0][1])).toBe(false);
   });
 
   it("locks extras until they're bought with smiles", () => {
     const park = emptyPark();
-    expect(placePiece(park, "spring", 0, 0)).toBeNull();
+    expect(placePiece(park, "spring", O.x, O.y)).toBeNull();
     expect(unlock(park, "spring")).toBe(false);
     park.smiles = 100;
     expect(unlock(park, "spring")).toBe(true);
     expect(park.smiles).toBe(60);
-    expect(placePiece(park, "spring", 0, 0)).not.toBeNull();
+    expect(placePiece(park, "spring", O.x, O.y)).not.toBeNull();
     expect(park.smiles).toBe(50);
   });
 
   it("charges to build and refunds half on removal", () => {
     const park = emptyPark();
     park.smiles = 14;
-    expect(placePiece(park, "slide", 0, 0)).toBeNull(); // costs 15
+    expect(placePiece(park, "slide", O.x, O.y)).toBeNull(); // costs 15
     park.smiles = 15;
-    const slide = placePiece(park, "slide", 0, 0)!;
+    const slide = placePiece(park, "slide", O.x, O.y)!;
     expect(park.smiles).toBe(0);
     expect(removePiece(park, slide.uid)).toBe(7);
     expect(park.smiles).toBe(7);
@@ -66,36 +80,37 @@ describe("building", () => {
   it("moves and removes pieces and frees their tiles", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    const p = placePiece(park, "sandbox", 0, 0)!;
-    expect(movePiece(park, p.uid, 5, 5)).toBe(true);
-    expect(walkable(park, 0, 0)).toBe(true);
-    expect(walkable(park, 5, 5)).toBe(false);
+    const p = placePiece(park, "sandbox", O.x, O.y)!;
+    expect(movePiece(park, p.uid, O.x + 5, O.y + 5)).toBe(true);
+    expect(walkable(park, O.x, O.y)).toBe(true);
+    expect(walkable(park, O.x + 5, O.y + 5)).toBe(false);
     expect(removePiece(park, p.uid)).toBeGreaterThanOrEqual(0);
-    expect(walkable(park, 5, 5)).toBe(true);
+    expect(walkable(park, O.x + 5, O.y + 5)).toBe(true);
   });
 
   it("clears everything in a box at once", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    placePiece(park, "bench", 0, 0);
-    placePiece(park, "bench", 3, 0);
-    placePiece(park, "jungle", 10, 5);
-    setPath(park, 1, 2, true);
+    placePiece(park, "bench", O.x, O.y);
+    placePiece(park, "bench", O.x + 3, O.y);
+    placePiece(park, "jungle", O.x + 10, O.y + 5);
+    setPath(park, O.x + 1, O.y + 2, true);
     const before = park.smiles;
-    const r = removeInRect(park, rectOf({ x: 0, y: 0 }, { x: 4, y: 3 }));
+    const r = removeInRect(park, rectOf({ x: O.x, y: O.y }, { x: O.x + 4, y: O.y + 3 }));
     expect(r.pieces.length).toBe(2);
     expect(r.paths).toBe(1);
     expect(park.pieces.map((p) => p.type)).toEqual(["jungle"]);
     expect(park.smiles).toBe(before + 8);
-    expect(park.paths[2 * COLS + 1]).toBe(0);
+    expect(park.paths[(O.y + 2) * COLS + O.x + 1]).toBe(0);
   });
 
   it("can't paint a path under equipment", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    placePiece(park, "bench", 0, 0);
-    expect(setPath(park, 0, 0, true)).toBe(false);
-    expect(setPath(park, 0, 1, true)).toBe(true);
+    placePiece(park, "bench", O.x, O.y);
+    expect(setPath(park, O.x, O.y, true)).toBe(false);
+    expect(setPath(park, O.x, O.y + 1, true)).toBe(true);
+    expect(setPath(park, O.x - 1, O.y + 1, true)).toBe(false);
   });
 });
 
@@ -104,27 +119,28 @@ describe("path finding", () => {
     const park = emptyPark();
     park.smiles = 1000;
     // A wall of benches across row 5 with a gap at the far right.
-    for (let x = 0; x < COLS - 2; x += 2) placePiece(park, "bench", x, 5);
-    const path = findPath(park, { x: 1, y: 8 }, { x: 1, y: 2 })!;
+    for (let x = 0; x < W - 2; x += 2) placePiece(park, "bench", O.x + x, O.y + 5);
+    const path = findPath(park, { x: O.x + 1, y: O.y + 8 }, { x: O.x + 1, y: O.y + 2 })!;
     expect(path).not.toBeNull();
-    expect(path.some((p) => p.y === 5 && p.x >= COLS - 2)).toBe(true);
-    expect(path.at(-1)).toEqual({ x: 1, y: 2 });
+    expect(path.some((p) => p.y === O.y + 5 && p.x >= O.x + W - 2)).toBe(true);
+    expect(path.at(-1)).toEqual({ x: O.x + 1, y: O.y + 2 });
   });
 
   it("prefers painted paths", () => {
     const park = emptyPark();
-    for (let x = 0; x < COLS; x++) setPath(park, x, 0, true);
-    const path = findPath(park, { x: 0, y: 1 }, { x: COLS - 1, y: 1 })!;
-    const onPath = path.filter((p) => p.y === 0).length;
+    for (let x = 0; x < W; x++) setPath(park, O.x + x, O.y, true);
+    const path = findPath(park, { x: O.x, y: O.y + 1 }, { x: O.x + W - 1, y: O.y + 1 })!;
+    const onPath = path.filter((p) => p.y === O.y).length;
     expect(onPath).toBeGreaterThan(8);
   });
 
   it("returns null when boxed in", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    placePiece(park, "bench", 0, 1);
-    placePiece(park, "bench", 1, 0);
-    expect(findPath(park, { x: 0, y: 0 }, { x: 5, y: 5 })).toBeNull();
+    // The owned corner tile, walled in by two benches.
+    placePiece(park, "bench", O.x, O.y + 1);
+    placePiece(park, "bench", O.x + 1, O.y);
+    expect(findPath(park, { x: O.x, y: O.y }, { x: O.x + 5, y: O.y + 5 })).toBeNull();
   });
 });
 
@@ -141,7 +157,7 @@ describe("kids", () => {
   it("pair up on the seesaw", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    placePiece(park, "seesaw", 5, 3);
+    placePiece(park, "seesaw", O.x + 5, O.y + 3);
     addKid(park, { name: "A", look: randomLook(), own: true });
     addKid(park, { name: "B", look: randomLook(), own: true });
     park.spawnT = Infinity;
@@ -157,10 +173,10 @@ describe("kids", () => {
     const park = emptyPark();
     park.smiles = 100000;
     const plays = ["monkey", "tire", "wall", "trampoline", "playhouse", "hopscotch", "picnic", "icecream"] as const;
-    let x = 0;
+    let x = O.x;
     for (const t of plays) {
       unlock(park, t);
-      expect(placePiece(park, t, x, 2)).not.toBeNull();
+      expect(placePiece(park, t, x, O.y + 2)).not.toBeNull();
       x += 3;
     }
     for (let i = 0; i < 12; i++) addKid(park, { name: `K${i}`, look: randomLook(), own: true });
@@ -182,7 +198,7 @@ describe("kids", () => {
   it("let go of equipment that gets removed", () => {
     const park = emptyPark();
     park.smiles = 1000;
-    const p = placePiece(park, "jungle", 5, 3)!;
+    const p = placePiece(park, "jungle", O.x + 5, O.y + 3)!;
     addKid(park, { name: "A", look: randomLook(), own: true });
     park.spawnT = Infinity;
     for (let t = 0; t < 20_000 && park.kids[0].state !== "play"; t += 50) step(park, 50);
@@ -213,9 +229,11 @@ describe("saving", () => {
   it("loads an old 16-wide save with its paths in the same places", () => {
     const old = { v: 1 as const, pieces: [{ uid: 1, type: "bench" as const, x: 2, y: 2 }], paths: [3 * 16 + 5], kids: [], smiles: 9, totalSmiles: 9, totalPlays: 0, unlocked: [], lastSeen: 0 };
     const park = deserialize(old);
-    expect(park.paths[3 * COLS + 5]).toBe(1);
+    // Old parks move into the middle of the bigger world.
+    expect(park.paths[(O.y + 3) * COLS + O.x + 5]).toBe(1);
     expect(park.paths.reduce((a, b) => a + b, 0)).toBe(1);
-    expect(park.pieces[0].type).toBe("bench");
+    expect(park.pieces[0]).toMatchObject({ type: "bench", x: O.x + 2, y: O.y + 2 });
+    expect(park.landBought).toBe(0);
   });
 
   it("caps offline earnings", () => {
@@ -224,5 +242,101 @@ describe("saving", () => {
     const day = offlineSmiles(park, 24 * 3600_000);
     expect(day).toBe(offlineSmiles(park, OFFLINE_CAP_MIN * 60_000));
     expect(day).toBeGreaterThan(0);
+  });
+});
+
+describe("land", () => {
+  it("sells plots next to the park, each a little dearer", () => {
+    const park = emptyPark();
+    const plots = buyablePlots(park);
+    expect(plots.length).toBeGreaterThan(0);
+    const { cx, cy } = plots[0];
+    expect(owns(park, cx * CHUNK, cy * CHUNK)).toBe(false);
+    park.smiles = landPrice(0) - 1;
+    expect(buyPlot(park, cx, cy)).toBe(false);
+    park.smiles = 1000;
+    expect(buyPlot(park, cx, cy)).toBe(true);
+    expect(park.smiles).toBe(1000 - landPrice(0));
+    expect(owns(park, cx * CHUNK, cy * CHUNK)).toBe(true);
+    expect(nextLandPrice(park)).toBeGreaterThan(landPrice(0));
+    expect(canPlace(park, "sandbox", cx * CHUNK + 2, cy * CHUNK + 2)).toBe(true);
+  });
+
+  it("won't sell land that isn't next to the park", () => {
+    const park = emptyPark();
+    park.smiles = 1000;
+    expect(buyPlot(park, 0, 0)).toBe(false);
+    expect(park.smiles).toBe(1000);
+  });
+
+  it("keeps bought land after saving", () => {
+    const park = emptyPark();
+    park.smiles = 1000;
+    const { cx, cy } = buyablePlots(park)[0];
+    buyPlot(park, cx, cy);
+    const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
+    expect(owns(back, cx * CHUNK, cy * CHUNK)).toBe(true);
+    expect(back.landBought).toBe(1);
+  });
+});
+
+describe("rewards", () => {
+  it("rates the park with stars that boost smiles", () => {
+    const park = emptyPark();
+    expect(parkStars(park)).toBe(1);
+    expect(smileMultiplier(park)).toBe(1);
+    park.smiles = 100000;
+    let x = O.x;
+    for (const t of ["slide", "swings", "jungle", "sandbox", "seesaw"] as const) {
+      placePiece(park, t, x, O.y + 4);
+      x += 4;
+    }
+    expect(parkStars(park)).toBeGreaterThan(1);
+    expect(smileMultiplier(park)).toBeGreaterThan(1);
+  });
+
+  it("pays out a finished goal once", () => {
+    const park = emptyPark();
+    park.smiles = 100;
+    expect(claimGoal(park, "jungle1")).toBe(0);
+    placePiece(park, "jungle", O.x, O.y);
+    const ready = activeGoals(park).find((g) => g.goal.id === "jungle1")!;
+    expect(ready.ready).toBe(true);
+    const before = park.smiles;
+    const got = claimGoal(park, "jungle1");
+    expect(got).toBeGreaterThan(0);
+    expect(park.smiles).toBe(before + got);
+    expect(claimGoal(park, "jungle1")).toBe(0);
+  });
+
+  it("gives one gift a day and grows with a streak", () => {
+    const park = emptyPark();
+    const day1 = new Date(2026, 11, 20, 9);
+    const day2 = new Date(2026, 11, 21, 9);
+    const first = claimGift(park, day1);
+    expect(first).toBeGreaterThan(0);
+    expect(giftReady(park, day1)).toBe(false);
+    expect(claimGift(park, day1)).toBe(0);
+    expect(giftValue(park, day2).streak).toBe(2);
+    expect(claimGift(park, day2)).toBeGreaterThan(first);
+    // Skipping a day resets the streak.
+    expect(giftValue(park, new Date(2026, 11, 25, 9)).streak).toBe(1);
+  });
+
+  it("drops sparkles that can be collected for smiles", () => {
+    const park = createPark();
+    for (let i = 0; i < 6; i++) addKid(park, { name: `K${i}`, look: randomLook(), own: true });
+    let found = false;
+    for (let t = 0; t < 240_000 && !found; t += 50) {
+      step(park, 50);
+      found = park.sparkles.length > 0;
+    }
+    expect(found).toBe(true);
+    const sp = park.sparkles[0];
+    const before = park.smiles;
+    expect(collectSparkle(park, sp.id)).toBe(sp.value);
+    expect(park.smiles).toBe(before + sp.value);
+    expect(park.sparklesCollected).toBe(1);
+    expect(collectSparkle(park, sp.id)).toBe(0);
   });
 });

@@ -4,20 +4,48 @@
 // equipment is one entry in PIECES plus a `playFrames` case in engine.ts and a
 // draw function in render.ts.
 
-export const COLS = 24;
-export const ROWS = 16;
+export const COLS = 56;
+export const ROWS = 32;
+
+/** The world is split into square plots of land. You start owning a few. */
+export const CHUNK = 8;
+export const CHUNK_COLS = COLS / CHUNK;
+export const CHUNK_ROWS = ROWS / CHUNK;
+/** Plots owned at the start: a 24 x 16 park at the bottom middle. */
+export const START_CHUNKS: ReadonlyArray<readonly [number, number]> = [
+  [2, 2], [3, 2], [4, 2],
+  [2, 3], [3, 3], [4, 3],
+];
+/** Top-left tile of the starting park (older, smaller saves are moved here). */
+export const START_ORIGIN = { x: 16, y: 16 };
+/** Price of the next plot, given how many have been bought already. */
+export const landPrice = (bought: number) => 60 + 40 * bought + 6 * bought * bought;
 
 /** Tiles in the bottom row that make up the gate. Nothing can be built there. */
 export const GATE_TILES: ReadonlyArray<readonly [number, number]> = [
-  [11, ROWS - 1],
-  [12, ROWS - 1],
+  [27, ROWS - 1],
+  [28, ROWS - 1],
 ];
 /** Where kids appear (just outside the fence) and where they walk out. */
-export const GATE_OUTSIDE = { x: 12, y: ROWS + 0.7 };
-export const GATE_INSIDE = { x: 12, y: ROWS - 0.5 };
+export const GATE_OUTSIDE = { x: 28, y: ROWS + 0.7 };
+export const GATE_INSIDE = { x: 28, y: ROWS - 0.5 };
+
+// ─── Park rating & surprises ─────────────────────────────────────────────────
+
+/** Park score needed for 1 to 5 stars. Score = fun + 2 per kind of play piece + beauty. */
+export const STAR_SCORES = [0, 18, 40, 75, 120];
+/** Extra smiles per play for each star above the first. */
+export const STAR_BONUS = 0.1;
+/** Chance a kid drops a tappable sparkle after playing. */
+export const SPARKLE_CHANCE = 0.1;
+export const SPARKLE_MS = 15000;
+/** Chance a new visitor is a Super Star (needs 2+ stars). Doubles smiles while visiting. */
+export const SUPER_STAR_CHANCE = 0.05;
+/** One full day and night, in ms. */
+export const DAY_MS = 6 * 60 * 1000;
 
 /** Visitors who wander in on their own. Kids the player makes never leave. */
-export const MAX_KIDS = 40;
+export const MAX_KIDS = 60;
 export const BASE_VISITORS = 3;
 /** One extra visitor allowed for every this much total fun in the park. */
 export const FUN_PER_VISITOR = 4;

@@ -14,10 +14,23 @@ import {
   mulberry32,
   shadeHex,
   shadow,
+  starPath,
   type Ctx,
 } from "~/games/towerdefense/art";
-import { COLS, GATE_TILES, PIECES, ROWS, type KidLook, type PieceId } from "./config";
-import { canPlace, kidById, type Kid, type Park, type Piece, type Pose, type Rect } from "./engine";
+import { CHUNK, COLS, DAY_MS, GATE_TILES, PIECES, ROWS, SPARKLE_MS, type KidLook, type PieceId } from "./config";
+import {
+  buyablePlots,
+  canPlace,
+  inBounds,
+  kidById,
+  nextLandPrice,
+  owns,
+  type Kid,
+  type Park,
+  type Piece,
+  type Pose,
+  type Rect,
+} from "./engine";
 
 /** Extra tiles above the park (for tall equipment) and below it (the gate). */
 export const TOP = 2.0;
@@ -47,66 +60,81 @@ export type Overlay =
 
 // ─── Ground ───────────────────────────────────────────────────────────────────
 
-function drawGround(ctx: Ctx, park: Park, s: number) {
-  const W = COLS * s;
-  // Sky-ish backdrop with a hedge row behind the fence.
-  ctx.fillStyle = "#bfe6ff";
-  ctx.fillRect(0, 0, W, TOP * s);
-  const rng = mulberry32(7);
-  for (let i = 0; i < COLS * 1.6; i++) {
-    const x = (i / (COLS * 1.6)) * W + rng() * s * 0.4;
-    const r = s * (0.45 + rng() * 0.3);
-    circle(ctx, x, TOP * s - r * 0.35, r, i % 2 ? "#4ea64a" : "#5bb556");
+/** Cheap, stable pseudo-random number for a tile. */
+const hash = (x: number, y: number, k = 0) => {
+  const v = Math.sin(x * 127.1 + y * 311.7 + k * 74.7) * 43758.5453;
+  return v - Math.floor(v);
+};
+
+const WILD = "#74b35a";
+const WILD_2 = "#6eab54";
+
+interface Cull {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function drawGround(ctx: Ctx, park: Park, s: number, c: Cull, showPlots: boolean) {
+  // Sky and hedge above the park.
+  const skyTop = toScreen(0, -TOP, 0, s).y;
+  if (c.y0 < 0) {
+    ctx.fillStyle = "#bfe6ff";
+    ctx.fillRect(c.x0 * s, skyTop, (c.x1 - c.x0 + 1) * s, TOP * s);
+    for (let x = Math.max(0, c.x0 - 1); x <= Math.min(COLS, c.x1 + 1); x += 0.6) {
+      const r = s * (0.45 + hash(x, 0, 3) * 0.3);
+      circle(ctx, x * s, TOP * s - r * 0.35, r, hash(x, 1) > 0.5 ? "#4ea64a" : "#5bb556");
+    }
   }
   // Sidewalk below.
-  ctx.fillStyle = "#d9dde3";
-  ctx.fillRect(0, (ROWS + TOP) * s, W, BOTTOM * s);
-  ctx.strokeStyle = "#c3c8d0";
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= COLS; x += 2) {
-    ctx.beginPath();
-    ctx.moveTo(x * s, (ROWS + TOP + 0.35) * s);
-    ctx.lineTo(x * s, (ROWS + TOP + BOTTOM) * s);
-    ctx.stroke();
+  if (c.y1 >= ROWS) {
+    ctx.fillStyle = "#d9dde3";
+    ctx.fillRect(c.x0 * s, (ROWS + TOP) * s, (c.x1 - c.x0 + 1) * s, BOTTOM * s);
   }
 
-  // Grass, softly striped.
-  for (let y = 0; y < ROWS; y++)
-    for (let x = 0; x < COLS; x++) {
-      ctx.fillStyle = (x + y) % 2 ? GRASS : GRASS_2;
+  const tx0 = Math.max(0, c.x0);
+  const ty0 = Math.max(0, c.y0);
+  const tx1 = Math.min(COLS - 1, c.x1);
+  const ty1 = Math.min(ROWS - 1, c.y1);
+  const isPath = (x: number, y: number) => inBounds(x, y) && park.paths[y * COLS + x] === 1;
+
+  for (let y = ty0; y <= ty1; y++)
+    for (let x = tx0; x <= tx1; x++) {
+      const mine = owns(park, x, y);
+      ctx.fillStyle = mine ? ((x + y) % 2 ? GRASS : GRASS_2) : (x + y) % 2 ? WILD : WILD_2;
       ctx.fillRect(x * s, (y + TOP) * s, s + 0.5, s + 0.5);
     }
-  // Grass tufts.
-  const tufts = mulberry32(3);
-  ctx.strokeStyle = "rgba(60,120,40,0.35)";
-  ctx.lineWidth = Math.max(1, s * 0.03);
-  for (let i = 0; i < COLS * ROWS * 0.5; i++) {
-    const x = tufts() * COLS * s;
-    const y = (tufts() * ROWS + TOP) * s;
+
+  // Grass tufts (skipped when zoomed far out).
+  if (s >= 14) {
+    ctx.strokeStyle = "rgba(60,120,40,0.35)";
+    ctx.lineWidth = Math.max(1, s * 0.03);
     ctx.beginPath();
-    ctx.moveTo(x - s * 0.05, y);
-    ctx.lineTo(x - s * 0.08, y - s * 0.1);
-    ctx.moveTo(x + s * 0.05, y);
-    ctx.lineTo(x + s * 0.08, y - s * 0.1);
+    for (let y = ty0; y <= ty1; y++)
+      for (let x = tx0; x <= tx1; x++) {
+        if (hash(x, y, 1) > 0.5 || isPath(x, y)) continue;
+        const px = (x + hash(x, y, 2)) * s;
+        const py = (y + TOP + hash(x, y, 4)) * s;
+        ctx.moveTo(px - s * 0.05, py);
+        ctx.lineTo(px - s * 0.08, py - s * 0.1);
+        ctx.moveTo(px + s * 0.05, py);
+        ctx.lineTo(px + s * 0.08, py - s * 0.1);
+      }
     ctx.stroke();
   }
 
-  // Paths: fill each tile, then trace a darker edge where the path stops.
-  const isPath = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && park.paths[y * COLS + x] === 1;
+  // Paths, then a darker edge where each path stops, then pebbles.
   ctx.fillStyle = PATH;
-  for (let y = 0; y < ROWS; y++)
-    for (let x = 0; x < COLS; x++) if (isPath(x, y)) ctx.fillRect(x * s, (y + TOP) * s, s + 0.5, s + 0.5);
-  // The gate always has a little paved landing.
-  for (const [gx, gy] of GATE_TILES) {
-    ctx.fillStyle = PATH;
-    ctx.fillRect(gx * s, (gy + TOP) * s, s + 0.5, s + 0.5);
-  }
+  for (let y = ty0; y <= ty1; y++)
+    for (let x = tx0; x <= tx1; x++) if (isPath(x, y)) ctx.fillRect(x * s, (y + TOP) * s, s + 0.5, s + 0.5);
+  for (const [gx, gy] of GATE_TILES) ctx.fillRect(gx * s, (gy + TOP) * s, s + 0.5, s + 0.5);
   ctx.strokeStyle = PATH_EDGE;
   ctx.lineWidth = Math.max(1.5, s * 0.06);
   ctx.lineCap = "round";
   ctx.beginPath();
-  for (let y = 0; y < ROWS; y++)
-    for (let x = 0; x < COLS; x++) {
+  for (let y = ty0; y <= ty1; y++)
+    for (let x = tx0; x <= tx1; x++) {
       if (!isPath(x, y)) continue;
       const px = x * s;
       const py = (y + TOP) * s;
@@ -116,15 +144,27 @@ function drawGround(ctx: Ctx, park: Park, s: number) {
       if (!isPath(x + 1, y)) (ctx.moveTo(px + s, py), ctx.lineTo(px + s, py + s));
     }
   ctx.stroke();
-  // Pebbles.
-  const peb = mulberry32(11);
-  for (let y = 0; y < ROWS; y++)
-    for (let x = 0; x < COLS; x++) {
-      const a = peb();
-      const b = peb();
-      if (!isPath(x, y)) continue;
-      circle(ctx, (x + 0.2 + a * 0.6) * s, (y + TOP + 0.2 + b * 0.6) * s, s * 0.03, PATH_EDGE);
+  if (s >= 14)
+    for (let y = ty0; y <= ty1; y++)
+      for (let x = tx0; x <= tx1; x++)
+        if (isPath(x, y)) circle(ctx, (x + 0.2 + hash(x, y, 5) * 0.6) * s, (y + TOP + 0.2 + hash(x, y, 6) * 0.6) * s, s * 0.03, PATH_EDGE);
+
+  // Plots for sale: a soft highlight so they're easy to find.
+  const plots = buyablePlots(park);
+  for (const p of plots) {
+    const x = p.cx * CHUNK;
+    const y = p.cy * CHUNK;
+    if (x > c.x1 || x + CHUNK < c.x0 || y > c.y1 || y + CHUNK < c.y0) continue;
+    ctx.fillStyle = showPlots ? "rgba(250,204,21,0.22)" : "rgba(255,255,255,0.06)";
+    ctx.fillRect(x * s, (y + TOP) * s, CHUNK * s, CHUNK * s);
+    if (showPlots) {
+      ctx.strokeStyle = "#ca8a04";
+      ctx.lineWidth = Math.max(2, s * 0.06);
+      ctx.setLineDash([s * 0.3, s * 0.2]);
+      ctx.strokeRect(x * s + 3, (y + TOP) * s + 3, CHUNK * s - 6, CHUNK * s - 6);
+      ctx.setLineDash([]);
     }
+  }
 }
 
 function picket(ctx: Ctx, x: number, baseY: number, s: number, h = 0.55) {
@@ -141,39 +181,42 @@ function picket(ctx: Ctx, x: number, baseY: number, s: number, h = 0.55) {
   ink(ctx, s, 0.6);
 }
 
-function drawBackFence(ctx: Ctx, s: number) {
-  const y = TOP * s;
+/** A run of picket fence along one tile edge (horizontal). */
+function fenceH(ctx: Ctx, x: number, edgeY: number, s: number) {
+  const base = (edgeY + TOP) * s + s * 0.05;
   ctx.fillStyle = "#f8fafc";
-  ctx.fillRect(0, y - s * 0.38, COLS * s, s * 0.07);
-  ctx.fillRect(0, y - s * 0.2, COLS * s, s * 0.07);
-  for (let x = 0.25; x < COLS; x += 0.5) picket(ctx, x * s, y + s * 0.05, s);
-  // Side fences: posts running down each edge.
-  for (const side of [0, COLS]) {
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(side * s - s * 0.05, y, s * 0.1, ROWS * s);
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = Math.max(1, s * 0.025);
-    ctx.strokeRect(side * s - s * 0.05, y, s * 0.1, ROWS * s);
-  }
+  ctx.fillRect(x * s, base - s * 0.43, s + 0.5, s * 0.07);
+  ctx.fillRect(x * s, base - s * 0.25, s + 0.5, s * 0.07);
+  picket(ctx, (x + 0.25) * s, base, s);
+  picket(ctx, (x + 0.75) * s, base, s);
 }
 
-function drawFrontFence(ctx: Ctx, s: number, name: string) {
+/** A side fence along one tile edge (vertical), seen from above. */
+function fenceV(ctx: Ctx, edgeX: number, y: number, s: number) {
+  const px = edgeX * s;
+  const top = (y + TOP) * s;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(px - s * 0.05, top, s * 0.1, s + 0.5);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = Math.max(1, s * 0.025);
+  ctx.beginPath();
+  ctx.moveTo(px - s * 0.05, top);
+  ctx.lineTo(px - s * 0.05, top + s);
+  ctx.moveTo(px + s * 0.05, top);
+  ctx.lineTo(px + s * 0.05, top + s);
+  ctx.stroke();
+  // A little post at each tile.
+  ctx.beginPath();
+  ctx.roundRect(px - s * 0.08, top - s * 0.3, s * 0.16, s * 0.36, s * 0.04);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ink(ctx, s, 0.5);
+}
+
+function drawGate(ctx: Ctx, s: number, name: string) {
   const base = (ROWS + TOP) * s + s * 0.1;
-  const gateL = GATE_TILES[0][0];
-  const gateR = GATE_TILES[GATE_TILES.length - 1][0] + 1;
-  ctx.fillStyle = "#f8fafc";
-  for (const [a, b] of [
-    [0, gateL],
-    [gateR, COLS],
-  ]) {
-    ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(a * s, base - s * 0.38, (b - a) * s, s * 0.07);
-    ctx.fillRect(a * s, base - s * 0.2, (b - a) * s, s * 0.07);
-    for (let x = a + 0.25; x < b; x += 0.5) picket(ctx, x * s, base, s);
-  }
-  // Gate arch with the park's name.
-  const l = gateL * s;
-  const r = gateR * s;
+  const l = GATE_TILES[0][0] * s;
+  const r = (GATE_TILES[GATE_TILES.length - 1][0] + 1) * s;
   for (const px of [l, r]) {
     ctx.beginPath();
     ctx.roundRect(px - s * 0.1, base - s * 1.45, s * 0.2, s * 1.45, s * 0.05);
@@ -181,22 +224,144 @@ function drawFrontFence(ctx: Ctx, s: number, name: string) {
     ctx.fill();
     ink(ctx, s, 0.8);
   }
-  const signW = r - l + s * 0.5;
-  const signH = s * 0.42;
+  const signW = r - l + s * 1.2;
+  const signH = s * 0.46;
   const sx = (l + r) / 2 - signW / 2;
-  const sy = base - s * 1.75;
+  const sy = base - s * 1.8;
   ctx.beginPath();
   ctx.roundRect(sx, sy, signW, signH, s * 0.14);
   ctx.fillStyle = "#facc15";
   ctx.fill();
   ink(ctx, s, 0.8);
   ctx.fillStyle = INK;
-  ctx.font = `700 ${Math.round(s * 0.24)}px Fredoka, system-ui, sans-serif`;
+  ctx.font = `700 ${Math.round(s * 0.26)}px Fredoka, system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   let label = name;
   while (ctx.measureText(label).width > signW - s * 0.2 && label.length > 3) label = label.slice(0, -2) + "…";
   ctx.fillText(label, (l + r) / 2, sy + signH / 2 + 1);
+}
+
+/** A wooden "for sale" sign in the middle of a plot. */
+function drawSaleSign(ctx: Ctx, cx: number, cy: number, s: number, price: number, afford: boolean, big: boolean) {
+  const k = big ? 1.25 : 1;
+  const c = toScreen(cx * CHUNK + CHUNK / 2, cy * CHUNK + CHUNK / 2, 0, s);
+  shadow(ctx, c.x, c.y, s * 0.4 * k, s * 0.12 * k, 0.2);
+  ctx.fillStyle = WOOD;
+  ctx.fillRect(c.x - s * 0.06 * k, c.y - s * 1.1 * k, s * 0.12 * k, s * 1.1 * k);
+  const w = s * 2.3 * k;
+  const h = s * 0.95 * k;
+  ctx.beginPath();
+  ctx.roundRect(c.x - w / 2, c.y - s * 1.1 * k - h, w, h, s * 0.12);
+  ctx.fillStyle = afford ? "#fef3c7" : "#f1f5f9";
+  ctx.fill();
+  ink(ctx, s, 0.8);
+  ctx.fillStyle = INK;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 ${Math.round(s * 0.3 * k)}px Fredoka, system-ui, sans-serif`;
+  ctx.fillText("Land for sale", c.x, c.y - s * 1.1 * k - h * 0.68);
+  ctx.font = `700 ${Math.round(s * 0.32 * k)}px Fredoka, system-ui, sans-serif`;
+  ctx.fillStyle = afford ? "#b45309" : "#64748b";
+  ctx.fillText(`${price} 😊`, c.x, c.y - s * 1.1 * k - h * 0.28);
+}
+
+/** Where a plot's sign is, in world pixels, for tapping. */
+export function plotAtPoint(park: Park, px: number, py: number, s: number) {
+  for (const p of buyablePlots(park)) {
+    const c = toScreen(p.cx * CHUNK + CHUNK / 2, p.cy * CHUNK + CHUNK / 2, 0, s);
+    if (Math.abs(px - c.x) < s * 1.5 && py < c.y + s * 0.2 && py > c.y - s * 2.4) return p;
+  }
+  return null;
+}
+
+function drawSparkle(ctx: Ctx, x: number, y: number, s: number, t: number, ms: number) {
+  const fade = ms > SPARKLE_MS - 2000 ? (SPARKLE_MS - ms) / 2000 : Math.min(1, ms / 250);
+  const bob = Math.sin(t / 260) * 0.12;
+  const p = toScreen(x, y, 0.55 + bob, s);
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, fade) * (0.75 + 0.25 * Math.sin(t / 120));
+  shadow(ctx, p.x, toScreen(x, y, 0, s).y, s * 0.18, s * 0.06, 0.18);
+  ctx.fillStyle = "rgba(253,224,71,0.35)";
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, s * 0.38, 0, TAU);
+  ctx.fill();
+  starPath(ctx, p.x, p.y, s * 0.24, -Math.PI / 2 + t / 900);
+  ctx.fillStyle = "#facc15";
+  ctx.fill();
+  ink(ctx, s, 0.6);
+  circle(ctx, p.x - s * 0.05, p.y - s * 0.06, s * 0.04, "#fff");
+  ctx.restore();
+}
+
+/** Sparkle under a point (world pixels), if any. */
+export function sparkleAtPoint(park: Park, px: number, py: number, s: number) {
+  let best: { id: number; d: number } | null = null;
+  for (const sp of park.sparkles) {
+    const p = toScreen(sp.x, sp.y, 0.55, s);
+    const d = Math.hypot(px - p.x, py - p.y);
+    if (d < s * 0.6 && (!best || d < best.d)) best = { id: sp.id, d };
+  }
+  return best?.id ?? null;
+}
+
+/** 0 by day, up to about 0.45 in the middle of the night. */
+export function nightness(park: Park) {
+  const phase = (park.time % DAY_MS) / DAY_MS;
+  if (phase < 0.6) return 0;
+  return Math.sin(((phase - 0.6) / 0.4) * Math.PI) * 0.45;
+}
+
+function drawNight(ctx: Ctx, park: Park, s: number, c: Cull, t: number) {
+  const n = nightness(park);
+  if (n <= 0.01) return;
+  const x0 = c.x0 * s;
+  const y0 = (c.y0 + TOP) * s;
+  const w = (c.x1 - c.x0 + 1) * s;
+  const h = (c.y1 - c.y0 + 1) * s;
+  ctx.fillStyle = `rgba(18,22,70,${n})`;
+  ctx.fillRect(x0, y0, w, h);
+  // Stars in the sky.
+  if (c.y0 < 0) {
+    for (let i = 0; i < COLS; i++) {
+      if (hash(i, 9) > 0.45) continue;
+      const sx = (i + hash(i, 2)) * s;
+      const sy = (hash(i, 3) * TOP * 0.7) * s;
+      circle(ctx, sx, sy, s * 0.04 * (0.6 + 0.4 * Math.sin(t / 500 + i)), `rgba(255,255,255,${n * 2})`);
+    }
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const k = n / 0.45;
+  for (const p of park.pieces) {
+    if (p.type !== "lamp") continue;
+    const head = toScreen(p.x + 0.5, p.y + 0.6, 2.0, s);
+    const foot = toScreen(p.x + 0.5, p.y + 0.6, 0, s);
+    const g = ctx.createRadialGradient(foot.x, foot.y, 0, foot.x, foot.y, s * 2.6);
+    g.addColorStop(0, `rgba(255,214,120,${0.45 * k})`);
+    g.addColorStop(1, "rgba(255,214,120,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(foot.x, foot.y, s * 2.6, s * 1.9, 0, 0, TAU);
+    ctx.fill();
+    const g2 = ctx.createRadialGradient(head.x, head.y, 0, head.x, head.y, s * 0.8);
+    g2.addColorStop(0, `rgba(255,236,170,${0.7 * k})`);
+    g2.addColorStop(1, "rgba(255,236,170,0)");
+    ctx.fillStyle = g2;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, s * 0.8, 0, TAU);
+    ctx.fill();
+  }
+  // Fireflies drifting over the grass.
+  for (let i = 0; i < 40; i++) {
+    const fx = c.x0 + hash(i, 1, 7) * (c.x1 - c.x0 + 1) + Math.sin(t / 1300 + i) * 0.6;
+    const fy = c.y0 + hash(i, 2, 7) * (c.y1 - c.y0 + 1) + Math.cos(t / 1700 + i * 2) * 0.5;
+    if (!owns(park, Math.floor(fx), Math.floor(fy))) continue;
+    const p = toScreen(fx, fy, 0.8, s);
+    const a = (0.5 + 0.5 * Math.sin(t / 300 + i * 3)) * k;
+    circle(ctx, p.x, p.y, s * 0.05, `rgba(220,255,120,${a})`);
+  }
+  ctx.restore();
 }
 
 // ─── Pieces ───────────────────────────────────────────────────────────────────
@@ -1270,12 +1435,37 @@ function drawKid(ctx: Ctx, k: Kid, s: number, t: number, selected: boolean) {
     ctx.lineWidth = Math.max(2, s * 0.06);
     ctx.stroke();
   }
+  if (k.special) {
+    ctx.fillStyle = `rgba(250,204,21,${0.25 + 0.12 * Math.sin(t / 200)})`;
+    ctx.beginPath();
+    ctx.ellipse(g.x, g.y, s * 0.42, s * 0.18, 0, 0, TAU);
+    ctx.fill();
+  }
   drawKidFigure(ctx, k.look, p.x, p.y, s, k.pose, k.facing, k.anim, t + k.seed * 100);
+  if (k.special) {
+    // A little gold crown.
+    const cx = p.x;
+    const cy = p.y - s * 1.06;
+    const w = s * 0.3;
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, cy);
+    ctx.lineTo(cx - w / 2, cy - w * 0.55);
+    ctx.lineTo(cx - w / 4, cy - w * 0.25);
+    ctx.lineTo(cx, cy - w * 0.7);
+    ctx.lineTo(cx + w / 4, cy - w * 0.25);
+    ctx.lineTo(cx + w / 2, cy - w * 0.55);
+    ctx.lineTo(cx + w / 2, cy);
+    ctx.closePath();
+    ctx.fillStyle = "#facc15";
+    ctx.fill();
+    ink(ctx, s, 0.5);
+    circle(ctx, cx, cy - w * 0.2, w * 0.08, "#ef4444");
+  }
 }
 
 function drawKidLabels(ctx: Ctx, k: Kid, s: number, selected: boolean) {
   const p = toScreen(k.x, k.y, k.z, s);
-  const headTop = p.y - s * 0.95;
+  const headTop = p.y - s * (k.special ? 1.25 : 0.95);
   if (k.bubble) {
     const a = Math.min(1, k.bubble.ms / 250);
     drawBubble(ctx, p.x, headTop - s * 0.12, s, k.bubble.text, a);
@@ -1300,11 +1490,15 @@ export interface SceneOpts {
   s: number;
   /** Camera offset in CSS pixels (top-left of the view inside the world). */
   cam: { x: number; y: number };
+  /** View size in CSS pixels. */
+  view: { w: number; h: number };
   dpr: number;
   t: number;
   name: string;
   overlay: Overlay;
   selectedKid: number | null;
+  /** Land tool is on: make plots for sale stand out. */
+  showPlots: boolean;
 }
 
 /** The piece a kid is sitting on, so they draw on top of it. */
@@ -1318,7 +1512,18 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.setTransform(dpr, 0, 0, dpr, -cam.x * dpr, -cam.y * dpr);
-  drawGround(ctx, park, s);
+
+  // Visible tiles (with a margin for tall things that poke into view).
+  const c: Cull = {
+    x0: Math.floor(cam.x / s) - 1,
+    x1: Math.ceil((cam.x + o.view.w) / s) + 1,
+    y0: Math.floor(cam.y / s - TOP) - 1,
+    y1: Math.ceil((cam.y + o.view.h) / s - TOP) + 3,
+  };
+  const visible = (x: number, y: number, w: number, h: number) =>
+    x + w >= c.x0 && x <= c.x1 && y + h >= c.y0 && y - 3 <= c.y1;
+
+  drawGround(ctx, park, s, c, o.showPlots);
 
   // Tool overlays on the ground.
   const ov = o.overlay;
@@ -1355,13 +1560,42 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
     ctx.stroke();
   }
 
-  drawBackFence(ctx, s);
-
-  // Depth-sort pieces and kids by where they touch the ground.
+  // Depth-sort everything that stands up by where it touches the ground.
   type Item = { key: number; draw: () => void };
   const items: Item[] = [];
+
+  // Fences along the edge of the land the park owns.
+  const gate = new Set(GATE_TILES.map(([x, y]) => `${x},${y}`));
+  for (let y = Math.max(0, c.y0); y <= Math.min(ROWS - 1, c.y1); y++)
+    for (let x = Math.max(0, c.x0); x <= Math.min(COLS - 1, c.x1); x++) {
+      if (!owns(park, x, y)) {
+        // Wild trees and bushes on land that isn't yours yet.
+        const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+        const r = h - Math.floor(h);
+        if (r < 0.045) items.push({ key: y + 0.6, draw: () => drawTree(ctx, { x, y, z: 0 }, s, t) });
+        else if (r < 0.09) items.push({ key: y + 0.6, draw: () => drawBush(ctx, { x, y, z: 0 }, s) });
+        continue;
+      }
+      if (!owns(park, x, y - 1)) items.push({ key: y - 0.02, draw: () => fenceH(ctx, x, y, s) });
+      if (!owns(park, x, y + 1) && !gate.has(`${x},${y}`)) items.push({ key: y + 1.02, draw: () => fenceH(ctx, x, y + 1, s) });
+      if (!owns(park, x - 1, y)) items.push({ key: y + 0.5, draw: () => fenceV(ctx, x, y, s) });
+      if (!owns(park, x + 1, y)) items.push({ key: y + 0.5, draw: () => fenceV(ctx, x + 1, y, s) });
+    }
+  items.push({ key: ROWS + 0.05, draw: () => drawGate(ctx, s, o.name) });
+
+  const price = nextLandPrice(park);
+  for (const p of buyablePlots(park)) {
+    if (!visible(p.cx * CHUNK, p.cy * CHUNK, CHUNK, CHUNK)) continue;
+    items.push({
+      key: p.cy * CHUNK + CHUNK / 2,
+      draw: () => drawSaleSign(ctx, p.cx, p.cy, s, price, park.smiles >= price, o.showPlots),
+    });
+  }
+
   const pieceKey = (p: Piece) => p.y + PIECES[p.type].h - 0.05;
   for (const p of park.pieces) {
+    const d = PIECES[p.type];
+    if (!visible(p.x, p.y, d.w, d.h)) continue;
     const moving = ov.kind === "place" && ov.ignoreUid === p.uid;
     const hot =
       ((ov.kind === "remove" || ov.kind === "pick") && ov.uid === p.uid) || (ov.kind === "box" && ov.uids.includes(p.uid));
@@ -1371,7 +1605,6 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
         if (moving) ctx.globalAlpha = 0.25;
         drawPiece(ctx, p.type, p.x, p.y, s, park, p, t);
         if (hot) {
-          const d = PIECES[p.type];
           ctx.fillStyle = ov.kind === "pick" ? "rgba(59,130,246,0.22)" : "rgba(239,68,68,0.28)";
           ctx.beginPath();
           ctx.roundRect(p.x * s, (p.y + TOP - ICON_HEIGHT[p.type]) * s, d.w * s, (d.h + ICON_HEIGHT[p.type]) * s, s * 0.2);
@@ -1381,12 +1614,16 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
       },
     });
   }
+  for (const sp of park.sparkles) {
+    if (!visible(sp.x, sp.y, 1, 1)) continue;
+    items.push({ key: sp.y, draw: () => drawSparkle(ctx, sp.x, sp.y, s, t, sp.ms) });
+  }
   for (const k of park.kids) {
+    if (!visible(k.x - 1, k.y - 1, 2, 2)) continue;
     const on = ridingOn(park, k);
     const key = on ? Math.max(k.y, pieceKey(on) + 0.001) : k.y;
     items.push({ key, draw: () => drawKid(ctx, k, s, t, k.id === o.selectedKid) });
   }
-  items.push({ key: ROWS + 0.05, draw: () => drawFrontFence(ctx, s, o.name) });
   items.sort((a, b) => a.key - b.key);
   for (const it of items) it.draw();
 
@@ -1397,8 +1634,10 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
     ctx.globalAlpha = 1;
   }
 
+  drawNight(ctx, park, s, c, t);
+
   // Bubbles, names and floating smiles on top of everything.
-  for (const k of park.kids) drawKidLabels(ctx, k, s, k.id === o.selectedKid);
+  for (const k of park.kids) if (visible(k.x - 1, k.y - 1, 2, 2)) drawKidLabels(ctx, k, s, k.id === o.selectedKid);
   for (const f of park.floaters) {
     const u = f.ms / 1400;
     const p = toScreen(f.x, f.y, f.z + u * 0.9, s);
@@ -1409,12 +1648,11 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
     ctx.lineWidth = Math.max(2, s * 0.08);
     ctx.strokeStyle = INK;
     ctx.lineJoin = "round";
-    const label = `${f.text} 😊`;
     ctx.strokeText(f.text, p.x - s * 0.15, p.y);
     ctx.fillStyle = "#facc15";
     ctx.fillText(f.text, p.x - s * 0.15, p.y);
     ctx.font = `${Math.round(s * 0.3)}px system-ui, "Apple Color Emoji", sans-serif`;
-    ctx.fillText(label.slice(f.text.length + 1), p.x + s * 0.28, p.y);
+    ctx.fillText("😊", p.x + s * 0.28, p.y);
     ctx.globalAlpha = 1;
   }
 }

@@ -1,20 +1,25 @@
 import {
   faArrowsUpDownLeftRight,
   faCheck,
+  faChevronLeft,
+  faChevronRight,
   faChildren,
   faDice,
   faDoorOpen,
   faExpand,
   faFaceSmile,
+  faFlag,
   faGift,
   faHandPointer,
   faHeart,
   faLock,
+  faMap,
   faMagnifyingGlassMinus,
   faMagnifyingGlassPlus,
   faPen,
   faPlay,
   faRoad,
+  faStar,
   faTrashCan,
   faUserPlus,
   faVolumeHigh,
@@ -42,6 +47,7 @@ import {
   HAIR_STYLES,
   NAME_MAX,
   PANTS_COLORS,
+  CHUNK,
   PIECES,
   PIECE_ORDER,
   ROWS,
@@ -53,7 +59,11 @@ import {
 } from "~/games/playground/config";
 import {
   addKid,
+  buyPlot,
   canAfford,
+  canBuyPlot,
+  chunkOf,
+  collectSparkle,
   createPark,
   deserialize,
   inBounds,
@@ -62,7 +72,12 @@ import {
   kidById,
   maxVisitors,
   movePiece,
+  nextLandPrice,
+  nextStarAt,
   nextUnlock,
+  ownedBounds,
+  parkScore,
+  parkStars,
   offlineSmiles,
   pieceAt,
   pieceByUid,
@@ -85,11 +100,15 @@ import {
   drawPieceIcon,
   drawScene,
   kidAtPoint,
+  plotAtPoint,
+  sparkleAtPoint,
+  TOP,
   toTile,
   VIEW_H,
   VIEW_W,
   type Overlay,
 } from "~/games/playground/render";
+import { activeGoals, claimGift, claimGoal, giftReady, giftValue, readyGoals } from "~/games/playground/goals";
 import { getStoredData, setStoredData } from "~/storage";
 import playgroundStyles from "~/styles/playground.css?url";
 import type { Route } from "./+types/playground";
@@ -108,8 +127,6 @@ export function meta({}: Route.MetaArgs) {
 
 const STORAGE_KEY = "playground-pals";
 const DEFAULT_NAME = "Playground Pals";
-/** Space taken by the nav, HUD, tools and tray around the park. */
-const RESERVED_HEIGHT = 330;
 /** Tile size we aim for at the starting zoom, in CSS pixels. */
 const COMFY_TILE = 40;
 const MAX_ZOOM = 3;
@@ -122,6 +139,7 @@ interface Saved {
 
 type Tool =
   | { kind: "look" }
+  | { kind: "land" }
   | { kind: "piece"; type: PieceId }
   | { kind: "path" }
   | { kind: "move" }
@@ -145,6 +163,7 @@ const HINTS: Record<Tool["kind"], string> = {
   path: "Tap or drag to draw paths for free. Kids love walking on them! Tap a path to erase it.",
   move: "Tap something to pick it up, then tap where it should go. Moving is free.",
   remove: "Tap something to take it away, or drag a box to clear lots at once. You get half its smiles back.",
+  land: "Tap a yellow plot next to your park to buy it and make your playground bigger!",
 };
 
 // ─── Small pieces of UI ───────────────────────────────────────────────────────
@@ -246,6 +265,10 @@ export default function PlaygroundPals() {
   const [tool, setTool] = useState<Tool>({ kind: "look" });
   const [frame, setFrame] = useState({ w: 0, h: 0, fit: 0 });
   const [zoom, setZoom] = useState(1);
+  const [plotAsk, setPlotAsk] = useState<{ cx: number; cy: number; price: number } | null>(null);
+  const [goalsOpen, setGoalsOpen] = useState(false);
+  const [tray, setTray] = useState({ left: false, right: false });
+  const trayRef = useRef<HTMLDivElement>(null);
   const [removeAsk, setRemoveAsk] = useState<{ rect: Rect; pieces: number; paths: number; refund: number } | null>(null);
   const [hud, setHud] = useState({ smiles: 0, kids: 0, own: 0 });
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
@@ -259,6 +282,8 @@ export default function PlaygroundPals() {
   const parkRef = useRef<Park | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const playRef = useRef<HTMLDivElement>(null);
+  const [playH, setPlayH] = useState(0);
   const overlayRef = useRef<Overlay>({ kind: "none" });
   const toolRef = useRef<Tool>(tool);
   const selectedRef = useRef<number | null>(null);
@@ -342,10 +367,16 @@ export default function PlaygroundPals() {
 
   // ── Sizing & camera ──
   const measure = useCallback(() => {
+    const play = playRef.current;
+    if (play) {
+      // Fit HUD + park + tray in one screen so nothing needs scrolling.
+      const top = play.getBoundingClientRect().top + window.scrollY;
+      setPlayH(Math.max(460, Math.floor(window.innerHeight - top - 6)));
+    }
     const box = boxRef.current;
     if (!box) return;
     const w = box.clientWidth;
-    const h = Math.max(280, window.innerHeight - RESERVED_HEIGHT);
+    const h = Math.max(240, box.clientHeight);
     const fit = Math.min(w / VIEW_W, h / VIEW_H);
     setFrame({ w, h, fit });
   }, []);
@@ -378,23 +409,20 @@ export default function PlaygroundPals() {
     y: Math.max(0, Math.min(VIEW_H * s - v.h, c.y)),
   });
 
-  // Pick a comfy starting zoom (kids big enough to tap) and look at the middle.
-  useEffect(() => {
-    if (!started || !frame.fit || zoomReady.current) return;
-    zoomReady.current = true;
-    const z = Math.min(MAX_ZOOM, Math.max(1, COMFY_TILE / frame.fit));
-    setZoom(z);
-    const s = cellFor(z);
-    const v = { w: Math.min(frame.w, VIEW_W * s), h: Math.min(frame.h, VIEW_H * s) };
-    camRef.current = clampCam({ x: (VIEW_W * s - v.w) / 2, y: VIEW_H * s - v.h }, s, v);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [started, frame]);
-
   // Keep the camera inside the world whenever the size changes.
   useEffect(() => {
     camRef.current = clampCam(camRef.current, cell, view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cell, view.w, view.h]);
+
+  // Pick a comfy starting zoom (kids big enough to tap) and look at the park.
+  // Declared after the clamp above so it wins within the same commit, and
+  // re-run on resizes until the player moves the camera themselves.
+  useEffect(() => {
+    if (!started || !frame.fit || zoomReady.current) return;
+    focusPark(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started, frame]);
 
   /** Zoom keeping the world point under (ax, ay) — view pixels — in place. */
   const zoomAt = useCallback(
@@ -409,6 +437,7 @@ export default function PlaygroundPals() {
       const wx = (camRef.current.x + px) / oldS;
       const wy = (camRef.current.y + py) / oldS;
       camRef.current = clampCam({ x: wx * newS - px, y: wy * newS - py }, newS, nv);
+      zoomReady.current = true;
       setZoom(z);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -416,6 +445,30 @@ export default function PlaygroundPals() {
   );
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+
+  /** Zoom and pan so the land the park owns fills the view. */
+  function focusPark(comfy = false, pad = 0) {
+    const park = parkRef.current;
+    if (!park || !frame.fit) return;
+    const o = ownedBounds(park);
+    const b = {
+      x0: Math.max(0, o.x0 - pad),
+      y0: Math.max(0, o.y0 - pad),
+      x1: Math.min(COLS - 1, o.x1 + pad),
+      y1: Math.min(ROWS - 1, o.y1 + pad),
+    };
+    const bw = b.x1 - b.x0 + 2;
+    const bh = b.y1 - b.y0 + 2 + (b.y1 >= ROWS - 1 ? 1 : 0) + (b.y0 === 0 ? TOP : 0);
+    let z = Math.min(frame.w / (bw * frame.fit), frame.h / (bh * frame.fit));
+    if (comfy) z = Math.max(z, COMFY_TILE * 0.8 / frame.fit);
+    z = Math.min(MAX_ZOOM, Math.max(1, z));
+    const s = cellFor(z);
+    const v = { w: Math.min(frame.w, VIEW_W * s), h: Math.min(frame.h, VIEW_H * s) };
+    const cx = ((b.x0 + b.x1 + 1) / 2) * s;
+    const cy = ((b.y0 + b.y1 + 1) / 2 + TOP + 0.5) * s;
+    camRef.current = clampCam({ x: cx - v.w / 2, y: cy - v.h / 2 }, s, v);
+    setZoom(z);
+  }
 
   // Wheel: pinch on a trackpad (ctrl+wheel) zooms; plain scroll pans when zoomed in.
   useEffect(() => {
@@ -439,6 +492,7 @@ export default function PlaygroundPals() {
       if (after.x === before.x && after.y === before.y) return;
       e.preventDefault();
       camRef.current = after;
+      zoomReady.current = true;
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -467,6 +521,14 @@ export default function PlaygroundPals() {
       if (ev.plays) sfx.smile();
       if (ev.arrived.length) sfx.hello();
       if (ev.unlockable) showToast("🎁 You can unlock something new!");
+      if (ev.superStar) {
+        sfx.unlock();
+        showToast("👑 A Super Star is visiting! Double smiles while they're here.");
+      }
+      if (ev.newStars) {
+        sfx.unlock();
+        showToast(`⭐ Your park is now ${ev.newStars} stars! Kids earn more smiles.`);
+      }
       if (selectedRef.current !== null && !kidById(park, selectedRef.current)) setSelectedKid(null);
       if (park.smiles !== lastSmiles || park.kids.length !== lastKids) {
         lastSmiles = park.smiles;
@@ -479,8 +541,10 @@ export default function PlaygroundPals() {
         dpr,
         t,
         name: nameRef.current,
+        view,
         overlay: overlayRef.current,
         selectedKid: selectedRef.current,
+        showPlots: toolRef.current.kind === "land",
       });
       raf = requestAnimationFrame(tick);
     };
@@ -507,6 +571,8 @@ export default function PlaygroundPals() {
     const same =
       next.kind === tool.kind && (next.kind !== "piece" || (tool.kind === "piece" && tool.type === next.type));
     setTool(same ? { kind: "look" } : next);
+    // Shopping for land: step back so the plots around the park are in view.
+    if (!same && next.kind === "land") focusPark(false, CHUNK);
     gesture.current.picked = null;
     overlayRef.current = { kind: "none" };
     if (next.kind !== "look") setSelectedKid(null);
@@ -665,6 +731,77 @@ export default function PlaygroundPals() {
     setRemoveAsk(null);
   };
 
+  const askPlot = (cx: number, cy: number) => {
+    const park = parkRef.current;
+    if (!park) return;
+    sfx.tap();
+    setPlotAsk({ cx, cy, price: nextLandPrice(park) });
+  };
+
+  const confirmPlot = () => {
+    const park = parkRef.current;
+    if (!park || !plotAsk) return;
+    if (buyPlot(park, plotAsk.cx, plotAsk.cy)) {
+      sfx.unlock();
+      showToast("🎉 More room to play! Your playground just got bigger.");
+      refreshHud();
+      save();
+    } else {
+      sfx.nope();
+      showToast(`You need ${plotAsk.price - park.smiles} more smiles for this land.`);
+    }
+    setPlotAsk(null);
+  };
+
+  const openGift = () => {
+    const park = parkRef.current;
+    if (!park) return;
+    unlockAudio();
+    const { streak } = giftValue(park, new Date());
+    const got = claimGift(park, new Date());
+    if (got) {
+      sfx.unlock();
+      showToast(`🎁 Daily gift: +${got} smiles!${streak > 1 ? ` ${streak} days in a row!` : ""}`);
+      refreshHud();
+      save();
+    }
+  };
+
+  const claim = (id: string) => {
+    const park = parkRef.current;
+    if (!park) return;
+    const got = claimGoal(park, id);
+    if (got) {
+      sfx.unlock();
+      showToast(`🏁 Goal done! +${got} smiles`);
+      refreshHud();
+      save();
+    }
+  };
+
+  const updateTrayArrows = useCallback(() => {
+    const el = trayRef.current;
+    if (!el) return;
+    setTray({ left: el.scrollLeft > 4, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4 });
+  }, []);
+
+  useEffect(() => {
+    if (!started) return;
+    updateTrayArrows();
+    const el = trayRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(updateTrayArrows);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [started, updateTrayArrows]);
+
+  const scrollTray = (dir: 1 | -1) => {
+    const el = trayRef.current;
+    if (!el) return;
+    sfx.tap();
+    el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.75), behavior: "smooth" });
+  };
+
   const startPinch = () => {
     const pts = [...pointers.current.values()];
     const g = gesture.current;
@@ -699,6 +836,11 @@ export default function PlaygroundPals() {
     const t = toolRef.current;
 
     if (t.kind === "look") {
+      g.lookFrom = { vx: v.vx, vy: v.vy, panning: false };
+      return;
+    }
+    if (t.kind === "land") {
+      // Same as look (drag to pan); the tap is handled on release.
       g.lookFrom = { vx: v.vx, vy: v.vy, panning: false };
       return;
     }
@@ -758,6 +900,7 @@ export default function PlaygroundPals() {
       const mid = { x: (pts[0].vx + pts[1].vx) / 2, y: (pts[0].vy + pts[1].vy) / 2 };
       // Pan with the fingers' midpoint, then zoom around it.
       camRef.current = clampCam({ x: camRef.current.x - (mid.x - g.pinch.mid.x), y: camRef.current.y - (mid.y - g.pinch.mid.y) }, cellRef.current);
+      zoomReady.current = true;
       g.pinch.mid = mid;
       zoomAt(g.pinch.zoom * (dist / g.pinch.dist), mid.x, mid.y);
       return;
@@ -766,12 +909,13 @@ export default function PlaygroundPals() {
 
     const p = tileAt(v.vx, v.vy);
     const t = toolRef.current.kind;
-    if (t === "look" && g.lookFrom) {
+    if ((t === "look" || t === "land") && g.lookFrom) {
       const dx = v.vx - g.lookFrom.vx;
       const dy = v.vy - g.lookFrom.vy;
       if (!g.lookFrom.panning && Math.hypot(dx, dy) > 6) g.lookFrom.panning = true;
       if (g.lookFrom.panning) {
         camRef.current = clampCam({ x: camRef.current.x - dx, y: camRef.current.y - dy }, cellRef.current);
+        zoomReady.current = true;
         g.lookFrom.vx = v.vx;
         g.lookFrom.vy = v.vy;
       }
@@ -795,9 +939,28 @@ export default function PlaygroundPals() {
     const t = toolRef.current.kind;
     if (t === "look" && g.lookFrom) {
       if (!g.lookFrom.panning && park) {
-        const kid = kidAtPoint(park, p.px, p.py, cell);
-        if (kid) sfx.tap();
-        setSelectedKid(kid ? kid.id : null);
+        const sparkle = sparkleAtPoint(park, p.px, p.py, cell);
+        const plot = sparkle === null ? plotAtPoint(park, p.px, p.py, cell) : null;
+        if (sparkle !== null) {
+          const got = collectSparkle(park, sparkle);
+          sfx.unlock();
+          if (got) refreshHud();
+        } else if (plot) {
+          askPlot(plot.cx, plot.cy);
+        } else {
+          const kid = kidAtPoint(park, p.px, p.py, cell);
+          if (kid) sfx.tap();
+          setSelectedKid(kid ? kid.id : null);
+        }
+      }
+      g.lookFrom = null;
+    }
+    if (t === "land" && g.lookFrom) {
+      if (!g.lookFrom.panning && park) {
+        const sign = plotAtPoint(park, p.px, p.py, cell);
+        const c = sign ?? chunkOf(p.x, p.y);
+        if (canBuyPlot(park, c.cx, c.cy)) askPlot(c.cx, c.cy);
+        else showToast("Pick a yellow plot right next to your park.");
       }
       g.lookFrom = null;
     }
@@ -844,6 +1007,7 @@ export default function PlaygroundPals() {
       }
     } else {
       const k = addKid(park, { name, look: draft.look, favorite: draft.favorite, own: true });
+      park.kidsMade++;
       setSelectedKid(k.id);
       showToast(`Here comes ${name}!`);
     }
@@ -908,10 +1072,16 @@ export default function PlaygroundPals() {
 
   const sel = selectedKid !== null && park ? kidById(park, selectedKid) : null;
   const upcoming = park ? nextUnlock(park) : null;
+  const stars = park ? parkStars(park) : 1;
+  const score = park ? parkScore(park) : 0;
+  const starAt = park ? nextStarAt(park) : null;
+  const gift = park ? giftReady(park, new Date()) : false;
+  const goals = park ? activeGoals(park) : [];
+  const goalsReady = park ? readyGoals(park) : 0;
 
   return (
     <GameShell game={game}>
-      <div className="pg-play">
+      <div className="pg-play" ref={playRef} style={{ height: playH || undefined }}>
         <div className="pg-hud">
           <StatPill icon={faFaceSmile} color="#f59e0b" label="Smiles">
             {hud.smiles}
@@ -919,12 +1089,26 @@ export default function PlaygroundPals() {
           <StatPill icon={faChildren} color={game.colors.to} label="Kids in the park" bump={false}>
             {hud.kids}
           </StatPill>
+          <button type="button" className="pg-starbtn" onClick={() => setGoalsOpen(true)} aria-label={`Park rating: ${stars} stars`}>
+            {[1, 2, 3, 4, 5].map((i) => (
+              <FontAwesomeIcon key={i} icon={faStar} className={cx(i <= stars && "is-lit")} />
+            ))}
+          </button>
           <button type="button" className="pg-name" onClick={() => setRenaming(parkName)} aria-label="Rename your playground">
             <span>{parkName}</span>
             <FontAwesomeIcon icon={faPen} />
           </button>
+          {gift && (
+            <KitButton size="sm" icon={faGift} className="pg-gift" onClick={openGift}>
+              <span className="pg-btn-label">Daily gift</span>
+            </KitButton>
+          )}
+          <KitButton size="sm" variant="neutral" icon={faFlag} className="pg-goals-btn" onClick={() => setGoalsOpen(true)}>
+            <span className="pg-btn-label">Goals</span>
+            {goalsReady > 0 && <span className="pg-badge">{goalsReady}</span>}
+          </KitButton>
           <KitButton size="sm" icon={faUserPlus} onClick={() => openCreator(null)}>
-            Add a kid
+            <span className="pg-btn-label">Add a kid</span>
           </KitButton>
           <KitButton
             round
@@ -957,14 +1141,16 @@ export default function PlaygroundPals() {
               <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => zoomAt(zoom / 1.25)}>
                 <FontAwesomeIcon icon={faMagnifyingGlassMinus} />
               </button>
-              <button type="button" aria-label="Show the whole playground" disabled={zoom <= 1} onClick={() => zoomAt(1)}>
+              <button type="button" aria-label="Show my whole playground" onClick={() => focusPark()}>
                 <FontAwesomeIcon icon={faExpand} />
               </button>
             </div>
-            {toast && (
+            {toast ? (
               <div key={toast.id} className="pg-toast" role="status">
                 {toast.text}
               </div>
+            ) : (
+              tool.kind !== "look" && <div className="pg-tip">{HINTS[tool.kind]}</div>
             )}
             {sel && (
               <div className="pg-kidcard">
@@ -1001,9 +1187,14 @@ export default function PlaygroundPals() {
           <ToolButton icon={faRoad} label="Paths" active={tool.kind === "path"} onClick={() => chooseTool({ kind: "path" })} />
           <ToolButton icon={faArrowsUpDownLeftRight} label="Move" active={tool.kind === "move"} onClick={() => chooseTool({ kind: "move" })} />
           <ToolButton icon={faTrashCan} label="Remove" active={tool.kind === "remove"} onClick={() => chooseTool({ kind: "remove" })} />
+          <ToolButton icon={faMap} label="Land" active={tool.kind === "land"} onClick={() => chooseTool({ kind: "land" })} />
         </div>
 
-        <div className="pg-tray" role="listbox" aria-label="Things to build">
+        <div className="pg-tray-wrap">
+        <button type="button" className={cx("pg-tray-arrow is-left", !tray.left && "is-hidden")} aria-label="See earlier things" tabIndex={tray.left ? 0 : -1} onClick={() => scrollTray(-1)}>
+          <FontAwesomeIcon icon={faChevronLeft} />
+        </button>
+        <div className="pg-tray" role="listbox" aria-label="Things to build" ref={trayRef} onScroll={updateTrayArrows}>
           {PIECE_ORDER.map((type) => {
             const d = PIECES[type];
             const open = park ? isUnlocked(park, type) : d.cost === 0;
@@ -1035,22 +1226,10 @@ export default function PlaygroundPals() {
             );
           })}
         </div>
-
-        <p className="pg-hint">
-          {HINTS[tool.kind]}
-          {park && upcoming && tool.kind === "look" && (
-            <>
-              {" "}
-              Next unlock: <strong>{PIECES[upcoming].name}</strong> at {PIECES[upcoming].cost} smiles.
-            </>
-          )}
-          {park && tool.kind === "look" && (
-            <span className="pg-sub">
-              {" "}
-              Up to {maxVisitors(park)} visitors come by. More fun stuff brings more friends!
-            </span>
-          )}
-        </p>
+        <button type="button" className={cx("pg-tray-arrow is-right", !tray.right && "is-hidden")} aria-label="See more things" tabIndex={tray.right ? 0 : -1} onClick={() => scrollTray(1)}>
+          <FontAwesomeIcon icon={faChevronRight} />
+        </button>
+        </div>
       </div>
 
       {/* ── Kid creator ── */}
@@ -1154,6 +1333,73 @@ export default function PlaygroundPals() {
               </KitButton>
               <KitButton icon={faGift} onClick={confirmUnlock}>
                 Unlock it!
+              </KitButton>
+            </div>
+          </>
+        )}
+      </KitDialog>
+
+      {/* ── Goals & rating ── */}
+      <KitDialog game={game} open={goalsOpen} onClose={() => setGoalsOpen(false)} icon={faFlag} title="Park goals" className="pg-goals">
+        <div className="pg-rating">
+          <div className="pg-rating-stars" aria-label={`${stars} stars`}>
+            {[1, 2, 3, 4, 5].map((i) => (
+              <FontAwesomeIcon key={i} icon={faStar} className={cx(i <= stars && "is-lit")} />
+            ))}
+          </div>
+          <p>
+            {starAt === null
+              ? "Five stars! Your playground is the best in town."
+              : `Park score ${score} of ${starAt} for the next star. New kinds of play equipment count the most!`}
+            {" "}Every star brings more visitors and +10% smiles.
+          </p>
+        </div>
+        <ul className="pg-goal-list">
+          {goals.map(({ goal, progress, ready }) => (
+            <li key={goal.id} className={cx("pg-goal", ready && "is-ready")}>
+              <div className="pg-goal-text">
+                <strong>{goal.text}</strong>
+                <span className="pg-goal-bar" aria-label={`${progress} of ${goal.target}`}>
+                  <i style={{ width: `${(progress / goal.target) * 100}%` }} />
+                </span>
+                <span className="pg-goal-count">
+                  {progress} / {goal.target}
+                </span>
+              </div>
+              {ready ? (
+                <KitButton size="sm" icon={faGift} onClick={() => claim(goal.id)}>
+                  +{goal.reward}
+                </KitButton>
+              ) : (
+                <span className="pg-goal-reward">
+                  <FontAwesomeIcon icon={faFaceSmile} /> {goal.reward}
+                </span>
+              )}
+            </li>
+          ))}
+          {!goals.length && <li className="pg-goal">You finished every goal. Amazing!</li>}
+        </ul>
+        {upcoming && park && (
+          <p className="pg-dialog-text pg-small">
+            Next to unlock: <strong>{PIECES[upcoming].name}</strong> for {PIECES[upcoming].cost} smiles. Up to {maxVisitors(park)} visitors can come right now.
+          </p>
+        )}
+      </KitDialog>
+
+      {/* ── Buy land ── */}
+      <KitDialog game={game} open={plotAsk !== null} onClose={() => setPlotAsk(null)} icon={faMap} title="Buy this land?">
+        {plotAsk && (
+          <>
+            <p className="pg-dialog-text">
+              Make your playground bigger with a new 8 by 8 plot for <strong>{plotAsk.price} smiles</strong>. You have {hud.smiles}.
+              Each plot after this one costs a little more.
+            </p>
+            <div className="dg-row">
+              <KitButton variant="neutral" onClick={() => setPlotAsk(null)}>
+                Not yet
+              </KitButton>
+              <KitButton icon={faMap} disabled={hud.smiles < plotAsk.price} onClick={confirmPlot}>
+                Buy it!
               </KitButton>
             </div>
           </>

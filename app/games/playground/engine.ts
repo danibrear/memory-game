@@ -11,6 +11,9 @@
 
 import {
   BASE_VISITORS,
+  CHUNK,
+  CHUNK_COLS,
+  CHUNK_ROWS,
   COLS,
   FUN_PER_VISITOR,
   GATE_INSIDE,
@@ -31,6 +34,14 @@ import {
   ROWS,
   SHIRT_COLORS,
   SKIN_TONES,
+  SPARKLE_CHANCE,
+  SPARKLE_MS,
+  STAR_BONUS,
+  STAR_SCORES,
+  START_CHUNKS,
+  START_ORIGIN,
+  SUPER_STAR_CHANCE,
+  landPrice,
   VISITOR_NAMES,
   VISITOR_SPAWN_MS,
   WAIT_FOR_PARTNER_MS,
@@ -145,6 +156,17 @@ export interface Kid {
   seed: number;
   /** What they're up to, for the info card. */
   doing: string;
+  /** A Super Star visitor: doubles smiles while in the park. */
+  special: boolean;
+}
+
+/** A twinkly bonus a kid leaves behind. Tap it to collect. */
+export interface Sparkle {
+  id: number;
+  x: number;
+  y: number;
+  value: number;
+  ms: number;
 }
 
 export interface Floater {
@@ -173,6 +195,21 @@ export interface Park {
   floaters: Floater[];
   /** Tile → piece uid (0 = free). Rebuilt from `pieces`. */
   occ: Int32Array;
+  /** 1 for each plot of land the park owns, indexed cy * CHUNK_COLS + cx. */
+  owned: Uint8Array;
+  landBought: number;
+  sparkles: Sparkle[];
+  nextSparkle: number;
+  sparklesCollected: number;
+  /** Fractions of a smile carried between plays (from star bonuses). */
+  smileFrac: number;
+  kidsMade: number;
+  /** Most kids in the park at once. */
+  bestKids: number;
+  goalsDone: string[];
+  /** Local date (YYYY-MM-DD) the daily gift was last opened, and the streak. */
+  lastGift: string;
+  giftStreak: number;
 }
 
 export interface StepEvents {
@@ -181,6 +218,10 @@ export interface StepEvents {
   arrived: Kid[];
   left: number;
   unlockable: boolean;
+  /** A Super Star just walked in. */
+  superStar: Kid | null;
+  /** The park's star rating went up to this. */
+  newStars: number;
 }
 
 // ─── Grid helpers ─────────────────────────────────────────────────────────────
@@ -198,8 +239,62 @@ export function rebuildOcc(park: Park) {
   }
 }
 
+// ─── Land ─────────────────────────────────────────────────────────────────────
+
+export const chunkOf = (x: number, y: number) => ({ cx: Math.floor(x / CHUNK), cy: Math.floor(y / CHUNK) });
+const chunkIdx = (cx: number, cy: number) => cy * CHUNK_COLS + cx;
+export const ownsChunk = (park: Park, cx: number, cy: number) =>
+  cx >= 0 && cy >= 0 && cx < CHUNK_COLS && cy < CHUNK_ROWS && park.owned[chunkIdx(cx, cy)] === 1;
+export const owns = (park: Park, x: number, y: number) =>
+  inBounds(x, y) && park.owned[chunkIdx(Math.floor(x / CHUNK), Math.floor(y / CHUNK))] === 1;
+
+/** Plots next to the park that can be bought. */
+export function buyablePlots(park: Park): { cx: number; cy: number }[] {
+  const out: { cx: number; cy: number }[] = [];
+  for (let cy = 0; cy < CHUNK_ROWS; cy++)
+    for (let cx = 0; cx < CHUNK_COLS; cx++) {
+      if (ownsChunk(park, cx, cy)) continue;
+      if (ownsChunk(park, cx - 1, cy) || ownsChunk(park, cx + 1, cy) || ownsChunk(park, cx, cy - 1) || ownsChunk(park, cx, cy + 1))
+        out.push({ cx, cy });
+    }
+  return out;
+}
+
+export const nextLandPrice = (park: Park) => landPrice(park.landBought);
+
+export function canBuyPlot(park: Park, cx: number, cy: number) {
+  return buyablePlots(park).some((p) => p.cx === cx && p.cy === cy);
+}
+
+export function buyPlot(park: Park, cx: number, cy: number): boolean {
+  const price = nextLandPrice(park);
+  if (!canBuyPlot(park, cx, cy) || park.smiles < price) return false;
+  park.smiles -= price;
+  park.owned[chunkIdx(cx, cy)] = 1;
+  park.landBought++;
+  park.version++;
+  return true;
+}
+
+/** Owned area's bounding box, in tiles (inclusive). */
+export function ownedBounds(park: Park) {
+  let x0 = COLS;
+  let y0 = ROWS;
+  let x1 = 0;
+  let y1 = 0;
+  for (let cy = 0; cy < CHUNK_ROWS; cy++)
+    for (let cx = 0; cx < CHUNK_COLS; cx++) {
+      if (!ownsChunk(park, cx, cy)) continue;
+      x0 = Math.min(x0, cx * CHUNK);
+      y0 = Math.min(y0, cy * CHUNK);
+      x1 = Math.max(x1, cx * CHUNK + CHUNK - 1);
+      y1 = Math.max(y1, cy * CHUNK + CHUNK - 1);
+    }
+  return { x0, y0, x1, y1 };
+}
+
 export const walkable = (park: Park, x: number, y: number) =>
-  inBounds(x, y) && park.occ[idx(x, y)] === 0;
+  owns(park, x, y) && park.occ[idx(x, y)] === 0;
 
 export function pieceAt(park: Park, x: number, y: number): Piece | null {
   if (!inBounds(x, y)) return null;
@@ -282,7 +377,7 @@ export function canPlace(park: Park, type: PieceId, x: number, y: number, ignore
   const d = PIECES[type];
   for (let ty = y; ty < y + d.h; ty++)
     for (let tx = x; tx < x + d.w; tx++) {
-      if (!inBounds(tx, ty) || isGate(tx, ty)) return false;
+      if (!owns(park, tx, ty) || isGate(tx, ty)) return false;
       const o = park.occ[idx(tx, ty)];
       if (o && o !== ignoreUid) return false;
     }
@@ -430,7 +525,7 @@ export function movePiece(park: Park, uid: number, x: number, y: number): boolea
 
 /** Paint (on = true) or erase a path tile. Returns true if it changed. */
 export function setPath(park: Park, x: number, y: number, on: boolean): boolean {
-  if (!inBounds(x, y) || park.occ[idx(x, y)]) return false;
+  if (!owns(park, x, y) || park.occ[idx(x, y)]) return false;
   const v = on ? 1 : 0;
   if (park.paths[idx(x, y)] === v) return false;
   park.paths[idx(x, y)] = v;
@@ -442,8 +537,35 @@ export function funRating(park: Park) {
   return park.pieces.reduce((sum, p) => sum + PIECES[p.type].fun, 0);
 }
 
+/** Fun + variety + beauty. Drives the star rating. */
+export function parkScore(park: Park) {
+  const kinds = new Set(park.pieces.filter((p) => PIECES[p.type].kind === "play").map((p) => p.type)).size;
+  return Math.round(funRating(park) + kinds * 2);
+}
+
+export function starsFor(score: number) {
+  let stars = 1;
+  for (let i = 1; i < STAR_SCORES.length; i++) if (score >= STAR_SCORES[i]) stars = i + 1;
+  return stars;
+}
+
+export const parkStars = (park: Park) => starsFor(parkScore(park));
+
+/** Score needed for the next star, or null at five stars. */
+export function nextStarAt(park: Park): number | null {
+  const s = parkStars(park);
+  return s >= STAR_SCORES.length ? null : STAR_SCORES[s];
+}
+
+/** How much each play is worth right now. */
+export function smileMultiplier(park: Park) {
+  const star = 1 + STAR_BONUS * (parkStars(park) - 1);
+  const superStar = park.kids.some((k) => k.special && k.state !== "exit" && k.state !== "gone") ? 2 : 1;
+  return star * superStar;
+}
+
 export const maxVisitors = (park: Park) =>
-  Math.min(MAX_KIDS, BASE_VISITORS + Math.floor(funRating(park) / FUN_PER_VISITOR));
+  Math.min(MAX_KIDS, BASE_VISITORS + Math.floor(funRating(park) / FUN_PER_VISITOR) + parkStars(park) - 1);
 
 // ─── Kids ─────────────────────────────────────────────────────────────────────
 
@@ -501,6 +623,7 @@ export function addKid(
     anim: rand() * 10,
     seed: rand() * 1000,
     doing: "Arriving",
+    special: false,
   };
   if (o.inside) {
     const spot = randomWalkable(park);
@@ -514,15 +637,25 @@ export function addKid(
   return kid;
 }
 
-export function spawnVisitor(park: Park): Kid {
+export function spawnVisitor(park: Park, forceSpecial = false): Kid {
   const used = new Set(park.kids.map((k) => k.name));
   const names = VISITOR_NAMES.filter((n) => !used.has(n));
-  return addKid(park, {
-    name: pick(names.length ? names : VISITOR_NAMES),
-    look: randomLook(),
+  const hasSuper = park.kids.some((k) => k.special);
+  const special = forceSpecial || (!hasSuper && parkStars(park) >= 2 && rand() < SUPER_STAR_CHANCE);
+  const kid = addKid(park, {
+    name: special ? "Super Star" : pick(names.length ? names : VISITOR_NAMES),
+    look: special
+      ? { skin: pick(SKIN_TONES), hair: "#facc15", hairStyle: "curly", shirt: "#facc15", pants: "#a855f7" }
+      : randomLook(),
     favorite: rand() < 0.6 ? pick(PIECE_ORDER.filter((t) => PIECES[t].kind === "play")) : null,
     own: false,
   });
+  if (special) {
+    kid.special = true;
+    kid.maxPlays = 6;
+    kid.speed *= 1.15;
+  }
+  return kid;
 }
 
 /** Send a kid home through the gate. */
@@ -559,9 +692,21 @@ function nearestWalkable(park: Park, x: number, y: number): Pt | null {
 }
 
 function randomWalkable(park: Park, near?: Pt, radius = 4): Pt | null {
+  const plots: { cx: number; cy: number }[] = [];
+  if (!near)
+    for (let cy = 0; cy < CHUNK_ROWS; cy++) for (let cx = 0; cx < CHUNK_COLS; cx++) if (ownsChunk(park, cx, cy)) plots.push({ cx, cy });
   for (let i = 0; i < 30; i++) {
-    const x = near ? Math.round(near.x + between(-radius, radius)) : Math.floor(rand() * COLS);
-    const y = near ? Math.round(near.y + between(-radius, radius)) : Math.floor(rand() * (ROWS - 1));
+    let x: number;
+    let y: number;
+    if (near) {
+      x = Math.round(near.x + between(-radius, radius));
+      y = Math.round(near.y + between(-radius, radius));
+    } else {
+      if (!plots.length) return null;
+      const p = pick(plots);
+      x = p.cx * CHUNK + Math.floor(rand() * CHUNK);
+      y = p.cy * CHUNK + Math.floor(rand() * CHUNK);
+    }
     if (walkable(park, x, y)) return { x, y };
   }
   return null;
@@ -966,11 +1111,24 @@ function finishPlay(park: Park, k: Kid, ev: StepEvents) {
       k.plays++;
       park.totalPlays++;
       ev.plays++;
-      const gain = d.smiles + (k.favorite === p.type ? 1 : 0);
+      const raw = (d.smiles + (k.favorite === p.type ? 1 : 0)) * smileMultiplier(park) + park.smileFrac;
+      const gain = Math.floor(raw);
+      park.smileFrac = raw - gain;
       park.smiles += gain;
       park.totalSmiles += gain;
       ev.smiles += gain;
-      park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${gain}`, ms: 0 });
+      if (gain > 0) park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${gain}`, ms: 0 });
+      if (rand() < SPARKLE_CHANCE * (k.special ? 3 : 1)) {
+        const spot = nearestWalkable(park, Math.floor(k.x), Math.floor(k.y));
+        if (spot)
+          park.sparkles.push({
+            id: park.nextSparkle++,
+            x: spot.x + 0.5,
+            y: spot.y + 0.5,
+            value: 3 + parkStars(park) * 2,
+            ms: 0,
+          });
+      }
       if (rand() < 0.45) say(k, k.favorite === p.type ? "💖" : pick(["😄", "🤩", "😁", "🥳"]));
     } else if (p.type === "icecream") {
       park.smiles += d.smiles;
@@ -1204,8 +1362,9 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
 export function step(park: Park, dtIn: number): StepEvents {
   const dt = Math.min(100, dtIn);
   park.time += dt;
-  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false };
+  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false, superStar: null, newStars: 0 };
   const before = park.smiles;
+  const starsBefore = parkStars(park);
 
   for (const p of park.pieces) {
     if (p.type === "merry" && p.users.some((u) => u !== null && kidById(park, u)?.state === "play")) {
@@ -1221,10 +1380,19 @@ export function step(park: Park, dtIn: number): StepEvents {
   if (park.spawnT <= 0) {
     park.spawnT = between(VISITOR_SPAWN_MS[0], VISITOR_SPAWN_MS[1]);
     const visitors = park.kids.filter((k) => !k.own).length;
-    if (visitors < maxVisitors(park) && park.kids.length < MAX_KIDS) spawnVisitor(park);
+    if (visitors < maxVisitors(park) && park.kids.length < MAX_KIDS) {
+      const kid = spawnVisitor(park);
+      if (kid.special) ev.superStar = kid;
+    }
   }
 
+  for (const sp of park.sparkles) sp.ms += dt;
+  park.sparkles = park.sparkles.filter((sp) => sp.ms < SPARKLE_MS);
+  const starsNow = parkStars(park);
+  if (starsNow > starsBefore) ev.newStars = starsNow;
+
   for (const f of park.floaters) f.ms += dt;
+  park.bestKids = Math.max(park.bestKids, park.kids.length);
   park.floaters = park.floaters.filter((f) => f.ms < 1400);
 
   ev.unlockable = PIECE_ORDER.some(
@@ -1235,7 +1403,21 @@ export function step(park: Park, dtIn: number): StepEvents {
 
 // ─── Creating, saving and loading ─────────────────────────────────────────────
 
+/** Tap a sparkle: returns the smiles it was worth (0 if it's gone). */
+export function collectSparkle(park: Park, id: number): number {
+  const sp = park.sparkles.find((x) => x.id === id);
+  if (!sp) return 0;
+  park.sparkles = park.sparkles.filter((x) => x !== sp);
+  park.smiles += sp.value;
+  park.totalSmiles += sp.value;
+  park.sparklesCollected++;
+  park.floaters.push({ x: sp.x, y: sp.y, z: 0.6, text: `+${sp.value}`, ms: 0 });
+  return sp.value;
+}
+
 export function emptyPark(): Park {
+  const owned = new Uint8Array(CHUNK_COLS * CHUNK_ROWS);
+  for (const [cx, cy] of START_CHUNKS) owned[cy * CHUNK_COLS + cx] = 1;
   return {
     pieces: [],
     paths: Array.from({ length: COLS * ROWS }, () => 0),
@@ -1251,6 +1433,17 @@ export function emptyPark(): Park {
     time: 0,
     floaters: [],
     occ: new Int32Array(COLS * ROWS),
+    owned,
+    landBought: 0,
+    sparkles: [],
+    nextSparkle: 1,
+    sparklesCollected: 0,
+    smileFrac: 0,
+    kidsMade: 0,
+    bestKids: 0,
+    goalsDone: [],
+    lastGift: "",
+    giftStreak: 0,
   };
 }
 
@@ -1258,12 +1451,13 @@ export function emptyPark(): Park {
 export function createPark(): Park {
   const park = emptyPark();
   // A path from the gate up the middle, then branching left and right.
-  for (let y = 7; y < ROWS; y++) for (const x of [11, 12]) park.paths[idx(x, y)] = 1;
-  for (let x = 6; x <= 17; x++) park.paths[idx(x, 7)] = 1;
-  placePiece(park, "slide", 6, 8, true);
-  placePiece(park, "swings", 15, 8, true);
-  placePiece(park, "sandbox", 8, 4, true);
-  placePiece(park, "bench", 14, 5, true);
+  const o = START_ORIGIN;
+  for (let y = 7; y < 16; y++) for (const x of [11, 12]) park.paths[idx(o.x + x, o.y + y)] = 1;
+  for (let x = 6; x <= 17; x++) park.paths[idx(o.x + x, o.y + 7)] = 1;
+  placePiece(park, "slide", o.x + 6, o.y + 8, true);
+  placePiece(park, "swings", o.x + 15, o.y + 8, true);
+  placePiece(park, "sandbox", o.x + 8, o.y + 4, true);
+  placePiece(park, "bench", o.x + 14, o.y + 5, true);
   park.smiles = START_SMILES;
   park.totalSmiles = START_SMILES;
   return park;
@@ -1277,7 +1471,7 @@ export interface SavedKid {
 }
 
 export interface SavedPark {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   /** Grid width when saved (v1 parks were 16 wide), for converting path indexes. */
   cols?: number;
   pieces: { uid: number; type: PieceId; x: number; y: number }[];
@@ -1289,11 +1483,20 @@ export interface SavedPark {
   totalPlays: number;
   unlocked: PieceId[];
   lastSeen: number;
+  /** v3+ */
+  owned?: number[];
+  landBought?: number;
+  sparklesCollected?: number;
+  kidsMade?: number;
+  bestKids?: number;
+  goalsDone?: string[];
+  lastGift?: string;
+  giftStreak?: number;
 }
 
 export function serialize(park: Park, now: number): SavedPark {
   return {
-    v: 2,
+    v: 3,
     cols: COLS,
     pieces: park.pieces.map(({ uid, type, x, y }) => ({ uid, type, x, y })),
     paths: park.paths.flatMap((v, i) => (v ? [i] : [])),
@@ -1305,22 +1508,47 @@ export function serialize(park: Park, now: number): SavedPark {
     totalPlays: park.totalPlays,
     unlocked: park.unlocked,
     lastSeen: now,
+    owned: Array.from(park.owned).flatMap((v, i) => (v ? [i] : [])),
+    landBought: park.landBought,
+    sparklesCollected: park.sparklesCollected,
+    kidsMade: park.kidsMade,
+    bestKids: park.bestKids,
+    goalsDone: park.goalsDone,
+    lastGift: park.lastGift,
+    giftStreak: park.giftStreak,
   };
 }
 
 export function deserialize(saved: SavedPark): Park {
   const park = emptyPark();
+  // Parks saved before land plots lived at the top-left; move them to the start plots.
+  const legacy = (saved.v ?? 1) < 3;
+  const ox = legacy ? START_ORIGIN.x : 0;
+  const oy = legacy ? START_ORIGIN.y : 0;
+  if (!legacy && saved.owned) {
+    park.owned.fill(0);
+    for (const i of saved.owned) if (i >= 0 && i < park.owned.length) park.owned[i] = 1;
+    for (const [cx, cy] of START_CHUNKS) park.owned[cy * CHUNK_COLS + cx] = 1;
+  }
+  park.landBought = saved.landBought ?? 0;
+  park.sparklesCollected = saved.sparklesCollected ?? 0;
+  park.kidsMade = saved.kidsMade ?? (saved.kids ?? []).length;
+  park.goalsDone = saved.goalsDone ?? [];
+  park.bestKids = saved.bestKids ?? 0;
+  park.lastGift = saved.lastGift ?? "";
+  park.giftStreak = saved.giftStreak ?? 0;
   const oldCols = saved.cols ?? 16;
   for (const i of saved.paths ?? []) {
-    const x = i % oldCols;
-    const y = Math.floor(i / oldCols);
-    if (inBounds(x, y)) park.paths[idx(x, y)] = 1;
+    const x = (i % oldCols) + ox;
+    const y = Math.floor(i / oldCols) + oy;
+    if (owns(park, x, y)) park.paths[idx(x, y)] = 1;
   }
   park.smiles = saved.smiles ?? 0;
   park.totalSmiles = saved.totalSmiles ?? park.smiles;
   park.totalPlays = saved.totalPlays ?? 0;
   park.unlocked = (saved.unlocked ?? []).filter((t) => t in PIECES);
-  for (const p of saved.pieces ?? []) {
+  for (const sp of saved.pieces ?? []) {
+    const p = { ...sp, x: sp.x + ox, y: sp.y + oy };
     if (!(p.type in PIECES) || !canPlace(park, p.type, p.x, p.y)) continue;
     const d = PIECES[p.type];
     park.pieces.push({
