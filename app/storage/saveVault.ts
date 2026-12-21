@@ -27,6 +27,14 @@ export type PointKind = "daily" | "update" | "reset" | "restore";
 /** How many restore points of each kind are kept; the oldest go first. */
 export const KEEP: Record<PointKind, number> = { daily: 5, update: 3, reset: 2, restore: 1 };
 
+/** What the "Saved games" lists call each kind. */
+export const POINT_LABEL: Record<PointKind, string> = {
+  daily: "Start of the day",
+  update: "Before a game update",
+  reset: "Before starting over",
+  restore: "Before your last restore",
+};
+
 /** An unreadable save larger than this isn't copied aside (it would not fit anyway). */
 const MAX_BROKEN_CHARS = 400_000;
 

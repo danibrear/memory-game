@@ -9,14 +9,10 @@
  *     `SAVE_VERSION` and adds a step to `MIGRATIONS`, plus a fixture in
  *     `saves.test.ts` so the old shape keeps loading.
  */
-import { createVault, type PointKind, type RestorePoint, type StorageLike } from "~/storage/saveVault";
+import { APP_BUILD } from "~/storage/appBuild";
+import { createVault, type RestorePoint, type StorageLike } from "~/storage/saveVault";
 import { SKINS } from "./config";
 import { createGame, type SavedGame } from "./engine";
-
-declare const __APP_BUILD__: string | undefined;
-
-/** Set by Vite at build time (see vite.config.ts); "dev" when running outside a build. */
-export const APP_BUILD = typeof __APP_BUILD__ === "string" ? __APP_BUILD__ : "dev";
 
 export const SAVE_KEY = "sneaky-eggs";
 
@@ -77,13 +73,6 @@ export interface SaveSummary {
 }
 
 export type SavePoint = RestorePoint<SaveSummary>;
-
-export const POINT_LABEL: Record<PointKind, string> = {
-  daily: "Start of the day",
-  update: "Before a game update",
-  reset: "Before starting over",
-  restore: "Before your last restore",
-};
 
 export function saveFromRaw(raw: Record<string, unknown>): Save {
   const { v: _v, build: _build, ...rest } = raw;

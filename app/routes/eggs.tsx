@@ -213,10 +213,10 @@ import { FANSCOUT, AD_SLIDES, fanscoutUrl } from "~/games/eggs/fanscout";
 import {
   createEggsVault,
   DEFAULT_SAVE,
-  POINT_LABEL,
   type Save,
   type SavePoint,
 } from "~/games/eggs/saves";
+import { POINT_LABEL } from "~/storage/saveVault";
 import { storage } from "~/utils/storage";
 import eggsStyles from "~/styles/eggs.css?url";
 import type { Route } from "./+types/eggs";

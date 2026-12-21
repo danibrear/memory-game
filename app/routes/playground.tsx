@@ -4,6 +4,7 @@ import {
   faChevronLeft,
   faChevronRight,
   faChildren,
+  faClockRotateLeft,
   faDice,
   faDoorOpen,
   faExpand,
@@ -26,6 +27,7 @@ import {
   faRoad,
   faStar,
   faTrashCan,
+  faTriangleExclamation,
   faUserPlus,
   faVolumeHigh,
   faVolumeXmark,
@@ -37,6 +39,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { TextField } from "@mui/material";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
+  Banner,
   ChoiceGroup,
   GameShell,
   getGame,
@@ -146,7 +149,9 @@ import { pairsFor } from "~/games/playground/memory";
 import { ScoopShop, type Customer } from "~/games/playground/ScoopShop";
 import { lineLength } from "~/games/playground/scoops";
 import { activeGoals, claimGift, claimGoal, giftReady, giftValue, readyGoals } from "~/games/playground/goals";
-import { getStoredData, setStoredData } from "~/storage";
+import { createPlaygroundVault, DEFAULT_NAME, type Save, type SavePoint } from "~/games/playground/saves";
+import { POINT_LABEL } from "~/storage/saveVault";
+import { storage } from "~/utils/storage";
 import playgroundStyles from "~/styles/playground.css?url";
 import type { Route } from "./+types/playground";
 
@@ -162,16 +167,35 @@ export function meta({}: Route.MetaArgs) {
   ];
 }
 
-const STORAGE_KEY = "playground-pals";
-const DEFAULT_NAME = "Playground Pals";
 /** Tile size we aim for at the starting zoom, in CSS pixels. */
 const COMFY_TILE = 40;
 const MAX_ZOOM = 3;
 
-interface Saved {
-  park: SavedPark | null;
-  muted: boolean;
-  name: string;
+/** The save file and its restore points. Nothing in it leaves this device. */
+const vault = createPlaygroundVault(storage);
+
+/** What the start screen says about the save it found, if anything needs saying. */
+type SaveNote = { kind: "recovered" | "restored"; when: number } | { kind: "broken" };
+
+const WHEN = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const DAY = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+function saveNoteText(note: SaveNote): string {
+  switch (note.kind) {
+    case "recovered":
+      return `We couldn't open your last save, so we brought back your playground from ${WHEN.format(note.when)}.`;
+    case "restored":
+      return `Your playground from ${WHEN.format(note.when)} is back!`;
+    case "broken":
+      return "We couldn't open your saved playground, so this is a new one. A copy of the old one is kept on this device.";
+  }
 }
 
 type Tool =
@@ -321,6 +345,12 @@ export default function PlaygroundPals() {
   const [away, setAway] = useState<{ smiles: number; hours: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [saveNote, setSaveNote] = useState<SaveNote | null>(null);
+  /** Older copies of the park she can go back to, newest first. */
+  const [points, setPoints] = useState<SavePoint[]>([]);
+  const [savesOpen, setSavesOpen] = useState(false);
+  /** The restore point waiting for a "Yes, go back". */
+  const [pickedPoint, setPickedPoint] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
   const parkRef = useRef<Park | null>(null);
@@ -364,17 +394,22 @@ export default function PlaygroundPals() {
   // ── Saving ──
   const save = useCallback(() => {
     const park = parkRef.current;
-    const data: Saved = {
-      park: park ? serialize(park, Date.now()) : null,
+    // Nothing is open yet, so there is nothing to save over the old park.
+    if (!park) return;
+    const data: Save = {
+      park: serialize(park, Date.now()),
       muted: mutedRef.current,
       name: nameRef.current,
     };
-    setStoredData(STORAGE_KEY, data);
+    vault.write(data);
   }, []);
 
   // ── Load (client only) ──
   useEffect(() => {
-    const stored = getStoredData(STORAGE_KEY) as Partial<Saved> | null;
+    const { status, save: stored, from } = vault.load();
+    if (status === "recovered" && from) setSaveNote({ kind: "recovered", when: from.t });
+    if (status === "broken") setSaveNote({ kind: "broken" });
+    setPoints(vault.points());
     if (stored?.muted) {
       setMutedState(true);
       setMuted(true);
@@ -1434,11 +1469,43 @@ export default function PlaygroundPals() {
 
   const park = parkRef.current;
 
+  const closeSaves = () => {
+    setSavesOpen(false);
+    setPickedPoint(null);
+  };
+
+  /** Only offered on the start screen, so there is no game in progress to clean up. */
+  const restorePoint = (point: SavePoint) => {
+    save(); // so "undo" comes back to exactly this moment
+    const restored = vault.restore(point.id);
+    setPickedPoint(null);
+    setPoints(vault.points());
+    if (!restored?.park) return;
+    const old = deserialize(restored.park);
+    parkRef.current = old;
+    nameRef.current = restored.name;
+    setParkName(restored.name);
+    setAway(null);
+    setHud({ smiles: old.smiles, kids: old.kids.length, own: old.kids.filter((k) => k.own).length });
+    save(); // keeps the sound setting as it is now
+    setSaveNote({ kind: "restored", when: point.t });
+    setSavesOpen(false);
+  };
+
   // ── Start screen ──
   if (!started) {
     return (
       <GameShell game={game}>
         <StartScreen game={game} subtitle="Design your own playground, add kids, and watch them play!">
+          {saveNote && (
+            <div className="pg-save-note">
+              <Banner
+                tone={saveNote.kind === "restored" ? "good" : "soft"}
+                icon={saveNote.kind === "broken" ? faTriangleExclamation : faClockRotateLeft}>
+                {saveNoteText(saveNote)}
+              </Banner>
+            </div>
+          )}
           <Panel label="How to play">
             <ol className="pg-how">
               <li>Pick a slide, swings or more from the tray and tap the grass to build.</li>
@@ -1462,7 +1529,68 @@ export default function PlaygroundPals() {
               {park && park.totalPlays > 0 ? "Back to my playground" : "Open the playground"}
             </KitButton>
           </div>
+          {points.length > 0 && (
+            <div className="dg-row">
+              <KitButton variant="neutral" size="sm" icon={faClockRotateLeft} onClick={() => setSavesOpen(true)}>
+                Saved playgrounds
+              </KitButton>
+            </div>
+          )}
         </StartScreen>
+
+        <KitDialog game={game} open={savesOpen} onClose={closeSaves} icon={faClockRotateLeft} title="Saved playgrounds">
+          <p className="dg-subtitle" style={{ margin: "0 auto" }}>
+            The game keeps a few older copies of your playground on this device. Pick one to go back to it.
+          </p>
+          <ul className="pg-saves">
+            {points.map((p) => {
+              const picked = pickedPoint === p.id;
+              return (
+                <li className={cx("pg-save", picked && "is-picked")} key={p.id}>
+                  <div className="pg-save-text">
+                    <strong>{DAY.format(p.t)}</strong>
+                    <span>{p.summary.name}</span>
+                    <span>
+                      {p.summary.smiles} smiles · {p.summary.pieces} {p.summary.pieces === 1 ? "thing" : "things"} built
+                      {p.summary.kids > 0 && ` · ${p.summary.kids} ${p.summary.kids === 1 ? "kid" : "kids"}`}
+                    </span>
+                    <small>
+                      {TIME.format(p.t)} · {POINT_LABEL[p.kind]}
+                    </small>
+                  </div>
+                  {picked ? (
+                    <div className="pg-save-actions">
+                      <KitButton size="sm" onClick={() => restorePoint(p)}>
+                        Yes, go back
+                      </KitButton>
+                      <KitButton size="sm" variant="neutral" onClick={() => setPickedPoint(null)}>
+                        Cancel
+                      </KitButton>
+                    </div>
+                  ) : (
+                    <KitButton
+                      size="sm"
+                      variant="neutral"
+                      aria-label={`Go back to the playground from ${WHEN.format(p.t)}`}
+                      onClick={() => setPickedPoint(p.id)}>
+                      Go back
+                    </KitButton>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <span className="dg-caption" aria-live="polite">
+            {pickedPoint
+              ? "Your playground as it is now is kept here too, so you can undo this."
+              : "Saved playgrounds stay on this device only."}
+          </span>
+          <div className="dg-row">
+            <KitButton variant="neutral" onClick={closeSaves}>
+              Close
+            </KitButton>
+          </div>
+        </KitDialog>
       </GameShell>
     );
   }
