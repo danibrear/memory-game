@@ -13,6 +13,15 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { Box, Container, Typography } from "@mui/material";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bump, CountUp, useDealIn } from "~/components/game/GameKit";
+import {
+  canWin,
+  generatePuzzle,
+  getMovableCount,
+  getTopGroup,
+  isSolved,
+  solvePuzzle,
+  type Tube,
+} from "~/games/ballsort/engine";
 import { clearStoredData, getStoredData, setStoredData } from "~/storage";
 import { useRemoteConfig } from "~/utils/useRemoteConfig";
 import ballsortStyles from "~/styles/ballsort.css?url";
@@ -30,126 +39,6 @@ export function meta({}: Route.MetaArgs) {
 }
 
 type GameState = "START" | "ACTIVE" | "WON";
-type Tube = number[]; // array of color indices, index 0 = bottom
-
-function generatePuzzle(
-  numColors: number,
-  extraTubes: number,
-  tubeCapacity: number,
-): Tube[] {
-  const balls: number[] = [];
-  for (let c = 0; c < numColors; c++) {
-    for (let i = 0; i < tubeCapacity; i++) balls.push(c);
-  }
-  for (let i = balls.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [balls[i], balls[j]] = [balls[j], balls[i]];
-  }
-  const tubes: Tube[] = [];
-  for (let t = 0; t < numColors; t++) {
-    tubes.push(balls.slice(t * tubeCapacity, (t + 1) * tubeCapacity));
-  }
-  for (let t = 0; t < extraTubes; t++) tubes.push([]);
-  return tubes;
-}
-
-function isSolved(tubes: Tube[], tubeCapacity: number): boolean {
-  return tubes.every(
-    (tube) =>
-      tube.length === 0 ||
-      (tube.length === tubeCapacity && tube.every((b) => b === tube[0])),
-  );
-}
-
-function getTopGroup(tube: Tube): { color: number; count: number } {
-  if (tube.length === 0) return { color: -1, count: 0 };
-  const topColor = tube[tube.length - 1];
-  let count = 0;
-  for (let i = tube.length - 1; i >= 0; i--) {
-    if (tube[i] === topColor) count++;
-    else break;
-  }
-  return { color: topColor, count };
-}
-
-function getMovableCount(
-  source: Tube,
-  dest: Tube,
-  tubeCapacity: number,
-): number {
-  const { count } = getTopGroup(source);
-  if (count === 0) return 0;
-  const destSpace = tubeCapacity - dest.length;
-  if (destSpace === 0) return 0;
-  return Math.min(count, destSpace);
-}
-
-function solvePuzzle(
-  initialTubes: Tube[],
-  tubeCapacity: number,
-): number | null {
-  if (isSolved(initialTubes, tubeCapacity)) return 0;
-
-  const MAX_VISITED = 50_000;
-
-  function serialize(tubes: Tube[]): string {
-    return tubes
-      .map((t) => t.join(","))
-      .sort()
-      .join("|");
-  }
-
-  const visited = new Set<string>();
-  visited.add(serialize(initialTubes));
-
-  let current: Tube[][] = [initialTubes.map((t) => [...t])];
-  let moves = 0;
-
-  while (current.length > 0 && visited.size < MAX_VISITED) {
-    moves++;
-    const next: Tube[][] = [];
-
-    for (const tubes of current) {
-      for (let src = 0; src < tubes.length; src++) {
-        const srcTube = tubes[src];
-        if (srcTube.length === 0) continue;
-
-        const { color, count } = getTopGroup(srcTube);
-        if (count === tubeCapacity) continue;
-
-        for (let dst = 0; dst < tubes.length; dst++) {
-          if (src === dst) continue;
-          const dstTube = tubes[dst];
-          if (dstTube.length > 0 && dstTube[dstTube.length - 1] !== color)
-            continue;
-          const space = tubeCapacity - dstTube.length;
-          if (space === 0) continue;
-          if (dstTube.length === 0 && count === srcTube.length) continue;
-
-          const movable = Math.min(count, space);
-          const nextTubes = tubes.map((t) => [...t]);
-          const balls = nextTubes[src].splice(
-            nextTubes[src].length - movable,
-            movable,
-          );
-          nextTubes[dst].push(...balls);
-
-          if (isSolved(nextTubes, tubeCapacity)) return moves;
-
-          const key = serialize(nextTubes);
-          if (!visited.has(key)) {
-            visited.add(key);
-            next.push(nextTubes);
-          }
-        }
-      }
-    }
-
-    current = next;
-  }
-
-  return null;
-}
 
 type BallColor = { name: string; hsl: string };
 
@@ -756,12 +645,14 @@ function GameScreen({
 function WinScreen({
   moveCount,
   optimalMoves,
-  onPlayAgain,
+  onNextPuzzle,
+  onTryAgain,
   onNewGame,
 }: {
   moveCount: number;
   optimalMoves: number | null;
-  onPlayAgain: () => void;
+  onNextPuzzle: () => void;
+  onTryAgain: () => void;
   onNewGame: () => void;
 }) {
   const isPerfect = optimalMoves != null && moveCount === optimalMoves;
@@ -819,8 +710,11 @@ function WinScreen({
         <div className="ballsort-win-buttons">
           <button
             className="ballsort-btn ballsort-btn-primary"
-            onClick={onPlayAgain}>
-            <FontAwesomeIcon icon={faRepeat} /> Play Again
+            onClick={onNextPuzzle}>
+            <FontAwesomeIcon icon={faPlay} /> Next Puzzle
+          </button>
+          <button className="ballsort-btn" onClick={onTryAgain}>
+            <FontAwesomeIcon icon={faRepeat} /> Try This One Again
           </button>
           <button className="ballsort-btn" onClick={onNewGame}>
             <FontAwesomeIcon icon={faFlask} /> Change Setup
@@ -853,6 +747,8 @@ export default function BallSort() {
   const [savedGameState, setSavedGameState] = useState<
     { tubes: Tube[]; moveCount: number; history: Tube[][] } | undefined
   >();
+  /** Bumped every time a puzzle starts or restarts, so the board begins fresh. */
+  const [round, setRound] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
 
   // Restore state
@@ -861,7 +757,12 @@ export default function BallSort() {
     if (stored) {
       if (stored.numColors != null) setNumColors(stored.numColors);
       if (stored.extraTubes != null) setExtraTubes(stored.extraTubes);
-      if (stored.gameState === "ACTIVE" && stored.initialTubes) {
+      // Puzzles dealt before every deal was checked may be impossible; let those go.
+      if (
+        stored.gameState === "ACTIVE" &&
+        stored.initialTubes &&
+        canWin(stored.initialTubes, tubeCapacity)
+      ) {
         setInitialTubes(stored.initialTubes);
         setOptimalMoves(stored.optimalMoves ?? null);
         if (stored.currentTubes) {
@@ -885,24 +786,15 @@ export default function BallSort() {
     }
   }, [numColors, extraTubes, gameState, isLoading]);
 
-  const handleStart = useCallback(() => {
-    const puzzle = generatePuzzle(numColors, extraTubes, tubeCapacity);
-    setInitialTubes(puzzle);
-    setOptimalMoves(null);
-    setMoveCount(0);
-    setSavedGameState(undefined);
-    setGameState("ACTIVE");
-    setStoredData(STORAGE_KEY, {
-      numColors,
-      extraTubes,
-      initialTubes: puzzle,
-      optimalMoves: null,
-      gameState: "ACTIVE",
-    });
-    // Solve in background so it doesn't block the UI
-    setTimeout(() => {
-      const optimal = solvePuzzle(puzzle, tubeCapacity);
+  /** Puts a puzzle on the table from its first move. */
+  const begin = useCallback(
+    (puzzle: Tube[], optimal: number | null) => {
+      setInitialTubes(puzzle);
       setOptimalMoves(optimal);
+      setMoveCount(0);
+      setSavedGameState(undefined);
+      setRound((r) => r + 1);
+      setGameState("ACTIVE");
       setStoredData(STORAGE_KEY, {
         numColors,
         extraTubes,
@@ -910,8 +802,27 @@ export default function BallSort() {
         optimalMoves: optimal,
         gameState: "ACTIVE",
       });
+    },
+    [numColors, extraTubes],
+  );
+
+  const handleStart = useCallback(() => {
+    begin(generatePuzzle(numColors, extraTubes, tubeCapacity), null);
+  }, [begin, numColors, extraTubes, tubeCapacity]);
+
+  // Work out the best possible score in the background so it doesn't block the UI
+  useEffect(() => {
+    if (gameState !== "ACTIVE" || optimalMoves !== null || !initialTubes.length) return;
+    const timer = setTimeout(() => {
+      const optimal = solvePuzzle(initialTubes, tubeCapacity);
+      if (optimal === null) return;
+      setOptimalMoves(optimal);
+      // Only add the answer: moves made in the meantime are already saved.
+      const stored = getStoredData(STORAGE_KEY);
+      if (stored) setStoredData(STORAGE_KEY, { ...stored, optimalMoves: optimal });
     }, 50);
-  }, [numColors, extraTubes, tubeCapacity]);
+    return () => clearTimeout(timer);
+  }, [gameState, initialTubes, optimalMoves, tubeCapacity]);
 
   const handleSave = useCallback(
     (state: { tubes: Tube[]; moveCount: number; history: Tube[][] }) => {
@@ -935,9 +846,10 @@ export default function BallSort() {
     clearStoredData(STORAGE_KEY);
   }, []);
 
+  /** Same puzzle, from the top. */
   const handleRestart = useCallback(() => {
-    handleStart();
-  }, [handleStart]);
+    begin(initialTubes, optimalMoves);
+  }, [begin, initialTubes, optimalMoves]);
 
   const handleNewGame = useCallback(() => {
     setGameState("START");
@@ -964,7 +876,7 @@ export default function BallSort() {
       )}
       {gameState === "ACTIVE" && (
         <GameScreen
-          key={initialTubes.map((t) => t.join("")).join("-")}
+          key={round}
           initialTubes={initialTubes}
           numColors={numColors}
           optimalMoves={optimalMoves}
@@ -981,7 +893,8 @@ export default function BallSort() {
         <WinScreen
           moveCount={moveCount}
           optimalMoves={optimalMoves}
-          onPlayAgain={handleRestart}
+          onNextPuzzle={handleStart}
+          onTryAgain={handleRestart}
           onNewGame={handleNewGame}
         />
       )}
