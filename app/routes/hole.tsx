@@ -1363,26 +1363,32 @@ function HudView({
         </Box>
       )}
 
-      {/* first-time hint */}
+      {/* first-time hint: centred by the outer box, because the bob takes over `transform` */}
       {showHint && hud.phase !== "countdown" && (
         <Box
           sx={{
             position: "absolute",
             bottom: { xs: 80, sm: 30 },
-            left: "50%",
-            transform: "translateX(-50%)",
-            ...glass,
-            borderRadius: 99,
-            px: 2.5,
-            py: 1,
-            fontFamily: DISPLAY_FONT,
-            fontWeight: 600,
-            fontSize: { xs: 15, sm: 17 },
-            whiteSpace: "nowrap",
+            left: 0,
+            right: 0,
+            display: "flex",
+            justifyContent: "center",
             pointerEvents: "none",
-            animation: `${bob} 1.6s ease-in-out infinite`,
           }}>
-          {isTouch ? "👆 Drag anywhere to move" : "🖱️ Point where you want to go (or use arrow keys)"}
+          <Box
+            sx={{
+              ...glass,
+              borderRadius: 99,
+              px: 2.5,
+              py: 1,
+              fontFamily: DISPLAY_FONT,
+              fontWeight: 600,
+              fontSize: { xs: 15, sm: 17 },
+              whiteSpace: "nowrap",
+              animation: `${bob} 1.6s ease-in-out infinite`,
+            }}>
+            {isTouch ? "👆 Drag anywhere to move" : "🖱️ Point where you want to go (or use arrow keys)"}
+          </Box>
         </Box>
       )}
 

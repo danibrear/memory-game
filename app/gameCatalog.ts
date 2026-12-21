@@ -121,7 +121,7 @@ export const GAMES: Game[] = [
     id: "towerdefense",
     name: "Tower Defense",
     path: "/towerdefense",
-    description: "Build a maze of towers across five battlefields and stop the enemy waves!",
+    description: "Build a maze of towers across seven battlefields and stop the enemy waves!",
     icon: faShield,
     category: "strategy",
     colors: { from: "#fca5a5", to: "#b91c1c" },

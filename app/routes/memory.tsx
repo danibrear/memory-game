@@ -135,11 +135,14 @@ export default function Memory() {
 
     const s = getStoredData(STORAGE_KEY);
     const savedTargets: number[] | undefined = s?.selectedCells;
-    if (s && Array.isArray(savedTargets) && savedTargets.length > 0) {
+    const savedFound: number[] = s?.correctCells ?? [];
+    // Closed in the moment between the last tile and the win screen: nothing left to play.
+    const finished = s?.gameState === "ACTIVE" && savedFound.length === savedTargets?.length;
+    if (s && Array.isArray(savedTargets) && savedTargets.length > 0 && !finished) {
       const d = Number(s.difficulty) || 3;
       setSize(d);
       setTargets(savedTargets);
-      setFound(s.correctCells ?? []);
+      setFound(savedFound);
       setWrong(s.incorrectCells ?? []);
       if (s.gameState === "ACTIVE") setPhase("ACTIVE");
       else if (["INTRO", "COUNTDOWN", "SHOWING"].includes(s.gameState)) {
@@ -169,6 +172,8 @@ export default function Memory() {
 
   const handleTap = (index: number) => {
     if (phase !== "ACTIVE") return;
+    // The round is already won; a stray tap can't spoil it.
+    if (found.length === targets.length) return;
     if (found.includes(index) || wrong.includes(index)) return;
 
     if (targets.includes(index)) {

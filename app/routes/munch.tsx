@@ -74,13 +74,23 @@ const MAX_BOARD_WIDTH = 452;
 type Phase = "START" | "PLAYING" | "STUCK" | "WON";
 
 interface Saved {
+  /** The level Play picks up from. */
   level: number;
+  /** The furthest level reached, so replaying early ones never loses the way back. */
+  furthest: number;
   muted: boolean;
   /** Best stars per level index. */
   stars: Record<number, number>;
 }
 
-const DEFAULT_SAVE: Saved = { level: 0, muted: false, stars: {} };
+const DEFAULT_SAVE: Saved = { level: 0, furthest: 0, muted: false, stars: {} };
+
+/** Fills in what older saves don't have. A star on a level means the next one was reached. */
+function openSave(stored: Partial<Saved>): Saved {
+  const save = { ...DEFAULT_SAVE, ...stored };
+  const starred = Object.keys(save.stars).map((level) => Number(level) + 1);
+  return { ...save, furthest: Math.max(save.furthest, save.level, ...starred) };
+}
 
 function cx(...parts: (string | false | null | undefined)[]) {
   return parts.filter(Boolean).join(" ");
@@ -229,7 +239,7 @@ export default function MunchBunch() {
   useEffect(() => {
     const stored = getStoredData(STORAGE_KEY) as Partial<Saved> | null;
     if (stored) {
-      const merged = { ...DEFAULT_SAVE, ...stored };
+      const merged = openSave(stored);
       setSave(merged);
       setMuted(merged.muted);
     }
@@ -237,7 +247,7 @@ export default function MunchBunch() {
 
   const persist = useCallback((patch: Partial<Saved>) => {
     setSave((prev) => {
-      const next = { ...prev, ...patch };
+      const next = openSave({ ...prev, ...patch });
       setStoredData(STORAGE_KEY, next);
       return next;
     });
@@ -546,11 +556,18 @@ export default function MunchBunch() {
               Play Level {save.level + 1}
             </KitButton>
           </div>
-          {save.level > 0 && (
+          {save.furthest > 0 && (
             <div className="dg-row">
-              <KitButton variant="neutral" size="sm" icon={faRotateLeft} onClick={() => startLevel(0)}>
-                Start from Level 1
-              </KitButton>
+              {save.furthest > save.level && (
+                <KitButton variant="neutral" size="sm" iconEnd={faArrowRight} onClick={() => startLevel(save.furthest)}>
+                  Skip to Level {save.furthest + 1}
+                </KitButton>
+              )}
+              {save.level > 0 && (
+                <KitButton variant="neutral" size="sm" icon={faRotateLeft} onClick={() => startLevel(0)}>
+                  Start from Level 1
+                </KitButton>
+              )}
             </div>
           )}
         </StartScreen>

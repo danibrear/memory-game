@@ -9,6 +9,7 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import { clearStoredData, getStoredData, setStoredData } from "~/storage";
+import { useTabFocus } from "~/utils/useTabFocus";
 import type { Route } from "./+types/quadra";
 
 export function meta({}: Route.MetaArgs) {
@@ -752,15 +753,19 @@ function GameScreen() {
     return shape;
   };
 
+  /** Keeps the score if it's a record. Returns whether it was. */
+  const recordBest = (): boolean => {
+    if (scoreRef.current <= bestRef.current) return false;
+    setBest(scoreRef.current);
+    setStoredData(BEST_KEY, scoreRef.current);
+    return true;
+  };
+
   const endGame = () => {
     clearLockTimer();
     setGameState("OVER");
     clearStoredData(STORAGE_KEY);
-    if (scoreRef.current > bestRef.current) {
-      setBest(scoreRef.current);
-      setStoredData(BEST_KEY, scoreRef.current);
-      setIsNewBest(true);
-    }
+    if (recordBest()) setIsNewBest(true);
   };
 
   const spawn = (shape: number): boolean => {
@@ -987,6 +992,8 @@ function GameScreen() {
   };
 
   const newGame = () => {
+    // Starting over halfway through still counts the score so far.
+    recordBest();
     clearLater();
     clearLockTimer();
     clearStoredData(STORAGE_KEY);
@@ -1097,6 +1104,7 @@ function GameScreen() {
   }, [gameStateRef]);
 
   // Keyboard controls
+  const ownedByControl = useTabFocus();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const h = handlers.current;
@@ -1108,6 +1116,7 @@ function GameScreen() {
         h.togglePause();
         return;
       }
+      if (state !== "ACTIVE" && ownedByControl(e)) return;
       if (state === "START" || state === "OVER") {
         if ((key === "Enter" || key === " ") && !e.repeat) {
           e.preventDefault();
@@ -1160,7 +1169,7 @@ function GameScreen() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [gameStateRef]);
+  }, [gameStateRef, ownedByControl]);
 
   // Board touch gestures: drag to slide, tap to rotate, flick down to drop
   const onTouchStart = (e: ReactTouchEvent) => {

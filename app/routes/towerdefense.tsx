@@ -113,6 +113,7 @@ import {
 } from "~/games/towerdefense/sprites";
 import { getStoredData, setStoredData } from "~/storage";
 import towerDefenseStyles from "~/styles/towerdefense.css?url";
+import { useTabFocus } from "~/utils/useTabFocus";
 import type { Route } from "./+types/towerdefense";
 
 export const links: Route.LinksFunction = () => [
@@ -122,7 +123,7 @@ export const links: Route.LinksFunction = () => [
 export function meta({}: Route.MetaArgs) {
   return [
     { title: "Tower Defense - Games by DaniB" },
-    { name: "description", content: "Build a maze of towers across five battlefields and stop the waves!" },
+    { name: "description", content: "Build a maze of towers across seven battlefields and stop the waves!" },
   ];
 }
 
@@ -1129,6 +1130,7 @@ function Battle({
   }, []);
 
   // Keyboard shortcuts
+  const ownedByControl = useTabFocus();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey) return;
@@ -1145,6 +1147,7 @@ function Battle({
       } else if (e.key.toLowerCase() === "e") {
         coldSnap();
       } else if (e.key === " ") {
+        if (ownedByControl(e)) return;
         e.preventDefault();
         callWave();
       } else if (e.key.toLowerCase() === "u") {
@@ -1161,7 +1164,7 @@ function Battle({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [chooseTool, callWave, upgradeSelected, sellSelected, retarget, toggleMeteor, coldSnap, toggleAuto]);
+  }, [chooseTool, callWave, upgradeSelected, sellSelected, retarget, toggleMeteor, coldSnap, toggleAuto, ownedByControl]);
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
