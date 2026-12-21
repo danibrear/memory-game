@@ -7,13 +7,15 @@ import {
   faCrown,
   faEraser,
   faGear,
+  faHeart,
+  faHeartCrack,
   faLightbulb,
   faPlay,
+  faRepeat,
   faRotateLeft,
   faShuffle,
-  faVolumeHigh,
-  faVolumeXmark,
 } from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { FormControlLabel, Switch } from "@mui/material";
 import {
   useCallback,
@@ -54,7 +56,6 @@ import {
 } from "~/games/catnap/hints";
 import {
   clashes,
-  clashingCats,
   isSolved,
   MAX_SIZE,
   MIN_SIZE,
@@ -83,19 +84,27 @@ const STORAGE_KEY = "catnap-quilt";
 /** Two taps on a square within this long make a double tap. */
 const DOUBLE_TAP_MS = 400;
 
-type Phase = "START" | "DEALING" | "PLAYING" | "WON";
+type Phase = "START" | "DEALING" | "PLAYING" | "WON" | "LOST";
 
 interface GameInProgress {
   puzzle: Puzzle;
   board: Mark[];
   secs: number;
   hints: number;
+  /** Hearts this quilt started with. */
+  hearts: number;
+  /** Squares guessed wrongly. Each one cost a heart and stays crossed off. */
+  misses: number[];
+  /** Started over after running out of hearts, so it can't set a best time. */
+  retried: boolean;
 }
 
 interface Saved {
   size: number;
   difficulty: Difficulty;
-  /** Show crosses on every square a placed cat rules out. */
+  /** Wrong guesses allowed per quilt. */
+  hearts: number;
+  /** Show crosses on every square a found cat rules out. */
   autoCross: boolean;
   muted: boolean;
   solved: number;
@@ -107,6 +116,7 @@ interface Saved {
 const DEFAULT_SAVE: Saved = {
   size: 6,
   difficulty: "easy",
+  hearts: 3,
   autoCross: true,
   muted: false,
   solved: 0,
@@ -125,6 +135,23 @@ const DIFFICULTY_NOTES: Record<Difficulty, string> = {
   hard: "Juggle several patches at once",
 };
 
+const HEARTS: Choice<number>[] = [1, 2, 3].map((n) => ({
+  value: n,
+  label: String(n),
+  icon: faHeart,
+  title: n === 1 ? "One wrong guess ends it" : `${n} wrong guesses end it`,
+}));
+
+const freshGame = (puzzle: Puzzle, hearts: number, retried = false): GameInProgress => ({
+  puzzle,
+  board: new Array<Mark>(puzzle.n * puzzle.n).fill(EMPTY),
+  secs: 0,
+  hints: 0,
+  hearts,
+  misses: [],
+  retried,
+});
+
 const bestKey = (n: number, d: Difficulty) => `${n}-${d}`;
 const clock = (secs: number) =>
   `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
@@ -133,13 +160,20 @@ function cx(...parts: (string | false | null | undefined)[]) {
   return parts.filter(Boolean).join(" ");
 }
 
-/** A stored game from an older or damaged save is ignored, not trusted. */
-function readGame(game: GameInProgress | null | undefined): GameInProgress | null {
-  const n = game?.puzzle?.n;
-  if (!game || !n || game.board?.length !== n * n || game.puzzle.regions?.length !== n * n) {
-    return null;
-  }
-  return game;
+/**
+ * A damaged save is ignored, not trusted. Quilts saved before hearts existed
+ * may hold cats in the wrong place, so those are taken off.
+ */
+function readGame(game: Partial<GameInProgress> | null | undefined): GameInProgress | null {
+  const puzzle = game?.puzzle;
+  const n = puzzle?.n;
+  if (!game || !puzzle || !n || puzzle.solution?.length !== n) return null;
+  if (game.board?.length !== n * n || puzzle.regions?.length !== n * n) return null;
+  return {
+    ...freshGame(puzzle, DEFAULT_SAVE.hearts),
+    ...game,
+    board: game.board.map((m, i) => (m === CAT && !puzzle.solution.includes(i) ? EMPTY : m)),
+  };
 }
 
 /** SVG path along every edge where two patches meet, in cell units. */
@@ -156,9 +190,10 @@ function seamPath({ n, regions }: Puzzle): string {
 }
 
 const HOW_TO = [
-  "Every row and every column gets one cat.",
-  "Every color patch gets one cat.",
+  "One cat is hiding in every row, every column and every color patch.",
   "Cats like their space: no two can touch, not even at the corners.",
+  "Tap to X out a square. Double-tap when you're sure a cat is there.",
+  "A wrong guess costs a heart.",
 ];
 
 function Rules() {
@@ -183,6 +218,11 @@ export default function CatnapQuilt() {
   const [secs, setSecs] = useState(0);
   const [hints, setHints] = useState(0);
   const [hint, setHint] = useState<Hint | null>(null);
+  const [hearts, setHearts] = useState(DEFAULT_SAVE.hearts);
+  const [misses, setMisses] = useState<number[]>([]);
+  const [retried, setRetried] = useState(false);
+  /** The square just guessed wrongly, while its cat-who-isn't glares. */
+  const [oops, setOops] = useState<number | null>(null);
   const [newBest, setNewBest] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
@@ -211,8 +251,16 @@ export default function CatnapQuilt() {
   }, [loaded, save]);
 
   useEffect(() => {
-    if (phase === "PLAYING" && puzzle) update({ game: { puzzle, board, secs, hints } });
-  }, [phase, puzzle, board, secs, hints]);
+    if (phase === "PLAYING" && puzzle) {
+      update({ game: { puzzle, board, secs, hints, hearts, misses, retried } });
+    }
+  }, [phase, puzzle, board, secs, hints, hearts, misses, retried]);
+
+  useEffect(() => {
+    if (oops === null) return;
+    const t = window.setTimeout(() => setOops(null), 1100);
+    return () => clearTimeout(t);
+  }, [oops]);
 
   // Start sewing the likely next quilt while the player is busy.
   useEffect(() => {
@@ -234,6 +282,10 @@ export default function CatnapQuilt() {
     setBoard(g.board);
     setSecs(g.secs);
     setHints(g.hints);
+    setHearts(g.hearts);
+    setMisses(g.misses);
+    setRetried(g.retried);
+    setOops(null);
     setHistory([]);
     setHint(null);
     setNewBest(false);
@@ -251,12 +303,7 @@ export default function CatnapQuilt() {
     setPhase("DEALING");
     const next = await deal({ n: size, difficulty });
     if (token !== dealToken.current) return;
-    show({
-      puzzle: next,
-      board: new Array<Mark>(next.n * next.n).fill(EMPTY),
-      secs: 0,
-      hints: 0,
-    });
+    show(freshGame(next, save.hearts));
   };
 
   const goHome = () => {
@@ -266,10 +313,7 @@ export default function CatnapQuilt() {
 
   // ── What's on the board ──
   const cats = useMemo(() => cellsWith(board, CAT), [board]);
-  const grumpy = useMemo(
-    () => (puzzle ? clashingCats(puzzle, cats) : new Set<number>()),
-    [puzzle, cats],
-  );
+  const heartsLeft = hearts - misses.length;
   /** Squares crossed off for the player. Worked out fresh, so they lift with the cat. */
   const ruledOut = useMemo(() => {
     const out = new Set<number>();
@@ -284,12 +328,8 @@ export default function CatnapQuilt() {
   const seams = useMemo(() => (puzzle ? seamPath(puzzle) : ""), [puzzle]);
 
   // ── Moves ──
-  const commit = (next: Mark[], before: Mark[] = board) => {
-    // If `before` is already in there, the moves made since then are replaced.
-    setHistory((h) => {
-      const at = h.lastIndexOf(before);
-      return [...(at < 0 ? h : h.slice(0, at)).slice(-199), before];
-    });
+  const commit = (next: Mark[]) => {
+    setHistory((h) => [...h.slice(-199), board]);
     setBoard(next);
     setHint(null);
   };
@@ -297,7 +337,8 @@ export default function CatnapQuilt() {
   const finishIfSolved = (next: Mark[]) => {
     if (!puzzle || !isSolved(puzzle, cellsWith(next, CAT))) return false;
     const key = bestKey(puzzle.n, puzzle.difficulty);
-    const record = hints === 0 && (!(key in save.best) || secs < save.best[key]);
+    const record =
+      hints === 0 && !retried && (!(key in save.best) || secs < save.best[key]);
     setNewBest(record);
     update({
       solved: save.solved + 1,
@@ -309,49 +350,92 @@ export default function CatnapQuilt() {
     return true;
   };
 
-  /** `from` is the board to change; passing an older one replaces the moves since. */
-  const setCell = (cell: number, mark: Mark, from: Mark[] = board) => {
-    if (phase !== "PLAYING" || !puzzle || board[cell] === mark) return;
-    const next = [...from];
+  /** Found cats and wrong guesses are facts now, so they can't be changed. */
+  const isSettled = (cell: number) => board[cell] === CAT || misses.includes(cell);
+
+  const setCell = (cell: number, mark: typeof EMPTY | typeof CROSS) => {
+    if (phase !== "PLAYING" || !puzzle || isSettled(cell) || board[cell] === mark) return;
+    const next = [...board];
     next[cell] = mark;
-    commit(next, from);
-    if (mark === CAT) {
-      if (finishIfSolved(next)) return;
-      if (cats.some((c) => clashes(puzzle, c, cell))) sfx.grumpy();
-      else sfx.mew();
-    } else if (mark === CROSS) sfx.stitch();
+    commit(next);
+    if (mark === CROSS) sfx.stitch();
     else sfx.unpick();
+  };
+
+  /**
+   * Says "there's a cat here". The answer was fixed before the quilt was cut, so
+   * the guess is right or it costs a heart. Guesses can't be undone; `before`
+   * is the board from ahead of the double tap, without the X its first tap made.
+   */
+  const guess = (cell: number, before: Mark[] = board) => {
+    // Squares ruled out by a found cat can't cost a heart by accident.
+    if (phase !== "PLAYING" || !puzzle || isSettled(cell) || ruledOut.has(cell)) return;
+    const right = puzzle.solution.includes(cell);
+    const next = [...before];
+    next[cell] = right ? CAT : CROSS;
+    setHistory((h) => {
+      const at = h.lastIndexOf(before);
+      return at < 0 ? h : h.slice(0, at);
+    });
+    setBoard(next);
+    setHint(null);
+    if (right) {
+      if (!finishIfSolved(next)) sfx.mew();
+      return;
+    }
+    setMisses([...misses, cell]);
+    setOops(cell);
+    if (heartsLeft > 1) {
+      sfx.grumpy();
+      return;
+    }
+    // Out of hearts: keep the same quilt ready for another go.
+    update({ game: freshGame(puzzle, hearts, true) });
+    setPhase("LOST");
+    sfx.lose();
   };
 
   const lastTap = useRef<{ cell: number; time: number; before: Mark[] } | null>(null);
 
   /**
-   * One tap toggles an X (or picks up a cat); a double tap puts a cat to bed.
-   * The X appears right away rather than waiting to see if a second tap comes,
-   * then the double tap swaps it for the cat as a single undo step.
+   * One tap toggles an X; a double tap guesses a cat. The X appears right away
+   * rather than waiting to see if a second tap comes.
    */
   const tap = (cell: number) => {
     unlockAudio();
+    if (isSettled(cell) || (ruledOut.has(cell) && board[cell] === EMPTY)) return;
     const first = lastTap.current;
     const now = performance.now();
     if (first && first.cell === cell && now - first.time < DOUBLE_TAP_MS) {
       lastTap.current = null;
-      // Double-tapping a cat just picks it up.
-      if (first.before[cell] !== CAT) setCell(cell, CAT, first.before);
+      guess(cell, first.before);
       return;
     }
     lastTap.current = { cell, time: now, before: board };
-    if (board[cell] !== EMPTY) setCell(cell, EMPTY);
-    else if (!ruledOut.has(cell)) setCell(cell, CROSS);
+    setCell(cell, board[cell] === CROSS ? EMPTY : CROSS);
   };
 
+  /** The last board that differs from now once found cats and misses are kept. */
+  const undoTo = useMemo(() => {
+    for (let at = history.length - 1; at >= 0; at--) {
+      const to = history[at].map((m, i) =>
+        board[i] === CAT ? CAT : misses.includes(i) ? CROSS : m,
+      );
+      if (to.some((m, i) => m !== board[i])) return { at, to };
+    }
+    return null;
+  }, [history, board, misses]);
+
   const undo = useCallback(() => {
-    if (phase !== "PLAYING" || !history.length) return;
-    setBoard(history[history.length - 1]);
-    setHistory(history.slice(0, -1));
+    if (phase !== "PLAYING" || !undoTo) return;
+    setBoard(undoTo.to);
+    setHistory(history.slice(0, undoTo.at));
     setHint(null);
     sfx.unpick();
-  }, [phase, history]);
+  }, [phase, history, undoTo]);
+
+  /** Lifts every X the player drew. Found cats and wrong guesses stay. */
+  const wiped = board.map((m, i) => (isSettled(i) ? m : EMPTY));
 
   const askHint = () => {
     if (!puzzle) return;
@@ -365,12 +449,14 @@ export default function CatnapQuilt() {
 
   const applyHint = () => {
     if (!hint) return;
+    if (hint.action === CAT) {
+      guess(hint.targets[0]);
+      return;
+    }
     const next = [...board];
     for (const cell of hint.targets) next[cell] = hint.action;
     commit(next);
-    if (hint.action === CAT) {
-      if (!finishIfSolved(next)) sfx.mew();
-    } else sfx.stitch();
+    sfx.stitch();
   };
 
   // ── Pointer: tap a square, or drag to cross off (or clear) a run of them ──
@@ -406,7 +492,12 @@ export default function CatnapQuilt() {
       id: e.pointerId,
       start: cell,
       last: cell,
-      paint: board[cell] === CAT ? null : board[cell] === CROSS ? EMPTY : CROSS,
+      paint:
+        board[cell] === CAT
+          ? null
+          : board[cell] === CROSS && !misses.includes(cell)
+            ? EMPTY
+            : CROSS,
       before: board,
       now: board,
     };
@@ -430,7 +521,7 @@ export default function CatnapQuilt() {
       const r = Math.floor(from / n) + Math.round((dr * i) / steps);
       const c = (from % n) + Math.round((dc * i) / steps);
       const at = r * n + c;
-      if (next[at] === CAT || (d.paint === CROSS && ruledOut.has(at))) continue;
+      if (isSettled(at) || (d.paint === CROSS && ruledOut.has(at))) continue;
       next[at] = d.paint;
     }
     if (next.some((m, i) => m !== d.now[i])) {
@@ -476,7 +567,7 @@ export default function CatnapQuilt() {
       setFocusCell(next);
       boardRef.current?.querySelector<HTMLElement>(`[data-cell="${next}"]`)?.focus();
     } else if (key === "x") setCell(focusCell, board[focusCell] === CROSS ? EMPTY : CROSS);
-    else if (key === "c") setCell(focusCell, board[focusCell] === CAT ? EMPTY : CAT);
+    else if (key === "c") guess(focusCell);
     else if (key === "backspace" || key === "delete") setCell(focusCell, EMPTY);
     else return;
     e.preventDefault();
@@ -493,12 +584,6 @@ export default function CatnapQuilt() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo]);
 
-  const toggleMute = () => {
-    unlockAudio();
-    setMuted(!save.muted);
-    update({ muted: !save.muted });
-  };
-
   // ── Start ──
   if (phase === "START") {
     const best = save.best[bestKey(size, difficulty)];
@@ -507,7 +592,7 @@ export default function CatnapQuilt() {
       <GameShell game={game}>
         <StartScreen
           game={game}
-          subtitle="Tuck every cat into the quilt. It's all logic, so you never have to guess.">
+          subtitle="Work out where every cat is napping. It's all logic, so you never have to guess.">
           {waiting && (
             <KitButton
               size="lg"
@@ -536,6 +621,17 @@ export default function CatnapQuilt() {
               onChange={(d) => update({ difficulty: d })}
             />
             <span className="dg-caption">{DIFFICULTY_NOTES[difficulty]}</span>
+            <ChoiceGroup
+              label="Hearts"
+              options={HEARTS}
+              value={save.hearts}
+              onChange={(h) => update({ hearts: h })}
+            />
+            <span className="dg-caption">
+              {save.hearts === 1
+                ? "One wrong guess and it's over"
+                : `${save.hearts} wrong guesses and it's over`}
+            </span>
             <KitButton
               size={waiting ? "md" : "lg"}
               variant={waiting ? "neutral" : "primary"}
@@ -584,14 +680,15 @@ export default function CatnapQuilt() {
   // ── Playing and won ──
   const n = puzzle.n;
   const won = phase === "WON";
+  const lost = phase === "LOST";
   const because = new Set(hint?.because);
   const targets = new Set(hint?.targets);
   const markName = (cell: number) =>
     board[cell] === CAT
-      ? grumpy.has(cell)
-        ? "cat, too close to another"
-        : "cat"
-      : looksCrossed(cell)
+      ? "cat"
+      : misses.includes(cell)
+        ? "no cat, wrong guess"
+        : looksCrossed(cell)
         ? "no cat"
         : "empty";
 
@@ -609,22 +706,26 @@ export default function CatnapQuilt() {
             onClick={goHome}
           />
           <div className="cq-stats">
-            <StatPill icon={faCat} label={`${cats.length} of ${n} cats in bed`}>
+            <StatPill icon={faCat} label={`${cats.length} of ${n} cats found`}>
               {cats.length}/{n}
             </StatPill>
             <StatPill icon={faClock} bump={false} label="Time">
               <span className="dg-count">{clock(secs)}</span>
             </StatPill>
+            <span
+              className="dg-pill cq-hearts"
+              role="img"
+              aria-label={`${heartsLeft} of ${hearts} hearts left`}>
+              {Array.from({ length: hearts }, (_, i) => (
+                <FontAwesomeIcon
+                  key={i}
+                  icon={faHeart}
+                  className={cx("cq-heart", i >= heartsLeft && "is-spent")}
+                />
+              ))}
+            </span>
           </div>
           <div className="cq-hud-end">
-            <KitButton
-              round
-              size="sm"
-              variant="neutral"
-              icon={save.muted ? faVolumeXmark : faVolumeHigh}
-              aria-label={save.muted ? "Turn sound on" : "Turn sound off"}
-              onClick={toggleMute}
-            />
             <KitButton
               round
               size="sm"
@@ -636,7 +737,7 @@ export default function CatnapQuilt() {
           </div>
         </div>
 
-        <div className={cx("cq-quilt", won && "is-won", hint && "has-hint")}>
+        <div className={cx("cq-quilt", won && "is-won", lost && "is-lost", hint && "has-hint")}>
           <div
             ref={boardRef}
             className="cq-board"
@@ -647,13 +748,8 @@ export default function CatnapQuilt() {
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
             onContextMenu={(e) => {
-              // Right-click is a shortcut for a cat.
+              // A long press or right-click shouldn't open a menu mid-puzzle.
               e.preventDefault();
-              const cell = (e.target as HTMLElement).closest<HTMLElement>("[data-cell]");
-              if (cell && !drag.current && e.button === 2) {
-                const at = Number(cell.dataset.cell);
-                setCell(at, board[at] === CAT ? EMPTY : CAT);
-              }
             }}
             onKeyDown={onKeyDown}>
             {Array.from({ length: n }, (_, r) => (
@@ -683,12 +779,22 @@ export default function CatnapQuilt() {
                         if (e.detail === 0 && e.timeStamp - lastPointer.current > 700) tap(cell);
                       }}>
                       {board[cell] === CAT ? (
-                        <span className={cx("cq-sleeper", grumpy.has(cell) && "is-grumpy")}>
-                          <Cat coat={patch} awake={grumpy.has(cell)} />
+                        <span className="cq-sleeper">
+                          <Cat coat={patch} />
+                        </span>
+                      ) : oops === cell ? (
+                        <span className="cq-sleeper is-grumpy">
+                          <Cat coat={patch} awake />
                         </span>
                       ) : (
                         looksCrossed(cell) && (
-                          <span className={cx("cq-cross", board[cell] === EMPTY && "is-auto")} />
+                          <span
+                            className={cx(
+                              "cq-cross",
+                              board[cell] === EMPTY && "is-auto",
+                              misses.includes(cell) && "is-miss",
+                            )}
+                          />
                         )
                       )}
                       {targets.has(cell) && hint?.action === CROSS && (
@@ -715,8 +821,8 @@ export default function CatnapQuilt() {
           <div className="cq-note cq-note--won" role="status">
             <h1 className="cq-won-title">Everyone's asleep!</h1>
             <p>
-              {clock(secs)}
-              {hints > 0 && ` with ${hints} ${hints === 1 ? "hint" : "hints"}`}
+              {clock(secs)} with {heartsLeft} of {hearts} {hearts === 1 ? "heart" : "hearts"} left
+              {hints > 0 && ` and ${hints} ${hints === 1 ? "hint" : "hints"}`}
               {newBest && " · your best yet"}
             </p>
             <div className="dg-row">
@@ -725,6 +831,21 @@ export default function CatnapQuilt() {
               </KitButton>
               <KitButton icon={faPlay} onClick={newQuilt}>
                 Next quilt
+              </KitButton>
+            </div>
+          </div>
+        ) : lost ? (
+          <div className="cq-note cq-note--won" role="status">
+            <h1 className="cq-won-title">
+              <FontAwesomeIcon icon={faHeartCrack} className="cq-broken" /> Out of hearts
+            </h1>
+            <p>The cats are in the same spots if you want another go.</p>
+            <div className="dg-row">
+              <KitButton variant="neutral" icon={faShuffle} onClick={newQuilt}>
+                New quilt
+              </KitButton>
+              <KitButton icon={faRepeat} onClick={() => show(freshGame(puzzle, hearts, true))}>
+                Try again
               </KitButton>
             </div>
           </div>
@@ -744,10 +865,10 @@ export default function CatnapQuilt() {
                   </div>
                 </>
               ) : (
-                <p className={grumpy.size ? undefined : "cq-tip"}>
-                  {grumpy.size
-                    ? "Uh-oh, those cats can't share. Tap one to pick it up."
-                    : "Tap for an X, double-tap for a cat. Drag to X out a few."}
+                <p className={oops === null ? "cq-tip" : undefined}>
+                  {oops === null
+                    ? "Tap for an X, double-tap where a cat is. Drag to X out a few."
+                    : `No cat there! ${heartsLeft} ${heartsLeft === 1 ? "heart" : "hearts"} left.`}
                 </p>
               )}
             </div>
@@ -756,7 +877,7 @@ export default function CatnapQuilt() {
                 size="sm"
                 variant="neutral"
                 icon={faRotateLeft}
-                disabled={!history.length}
+                disabled={!undoTo}
                 onClick={undo}>
                 Undo
               </KitButton>
@@ -764,9 +885,9 @@ export default function CatnapQuilt() {
                 size="sm"
                 variant="neutral"
                 icon={faEraser}
-                disabled={board.every((m) => m === EMPTY)}
+                disabled={wiped.every((m, i) => m === board[i])}
                 onClick={() => {
-                  commit(new Array<Mark>(n * n).fill(EMPTY));
+                  commit(wiped);
                   sfx.unpick();
                 }}>
                 Clear
@@ -794,14 +915,28 @@ export default function CatnapQuilt() {
         title="How to play">
         <Rules />
         <p className="cq-keys">
-          On a keyboard: arrows to move, C for a cat, X for no cat.
+          On a keyboard: arrows to move, X to cross off, C to
+          guess a cat.
         </p>
         <FormControlLabel
           className="cq-switch"
           control={
             <Switch checked={autoCross} onChange={(e) => update({ autoCross: e.target.checked })} />
           }
-          label="Cross off squares for me when I place a cat"
+          label="Cross off squares for me when I find a cat"
+        />
+        <FormControlLabel
+          className="cq-switch"
+          control={
+            <Switch
+              checked={!save.muted}
+              onChange={(e) => {
+                setMuted(!e.target.checked);
+                update({ muted: !e.target.checked });
+              }}
+            />
+          }
+          label="Sounds"
         />
         <KitButton onClick={() => setSettingsOpen(false)}>Back to the quilt</KitButton>
       </KitDialog>

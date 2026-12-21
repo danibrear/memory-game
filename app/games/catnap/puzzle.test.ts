@@ -91,13 +91,10 @@ describe("hints", () => {
     }
   });
 
-  it("point out a misplaced cat or cross before anything else", () => {
+  it("point out a misplaced cross before anything else", () => {
     const q = quilts[0];
     const board = new Array<Mark>(q.n * q.n).fill(EMPTY);
     board[q.solution[1]] = CROSS;
     expect(getHint(q, board)).toMatchObject({ targets: [q.solution[1]], action: EMPTY });
-    const wrong = board.findIndex((_, i) => !q.solution.includes(i));
-    board[wrong] = CAT;
-    expect(getHint(q, board)).toMatchObject({ targets: [wrong], action: EMPTY });
   });
 });

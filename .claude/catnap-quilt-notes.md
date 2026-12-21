@@ -23,11 +23,15 @@ one line. Medium: "a cat here would leave no room there". Hard: groups of
 patches sharing the same rows or columns.
 
 ## Choices
-- One tap toggles an X, a double tap (400 ms) places a cat, a tap on a cat picks
-  it up. Dani asked for this. A slow second tap removes the X, it never cycles
-  to a cat. Drag paints X's; right-click is a shortcut for a cat.
+- One tap toggles an X, a double tap (400 ms) guesses a cat. The cats are fixed
+  before the patches are drawn, so a guess is checked against `solution`: right
+  finds the cat, wrong costs a heart and leaves a red X. Both are permanent and
+  survive Undo and Clear. Dani asked for this. Drag paints X's.
+- 1, 2 or 3 hearts, picked on the start screen (default 3). At zero: try the
+  same quilt again (can't set a best time) or get a new one.
+- Double-tapping a square a found cat already rules out does nothing.
 - Automatic crosses are worked out from the cats, never saved, so they lift when
   a cat is picked up. The switch is in the gear dialog.
-- No lives or penalties. Best times only count without hints.
+- Hints are free, but best times only count without them.
 - Patches have a print as well as a color, for color-blind players.
 - Save key: `catnap-quilt` (settings, best times, game in progress).

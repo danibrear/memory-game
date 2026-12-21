@@ -45,6 +45,7 @@ export const sfx = {
   },
   grumpy: () => tone(330, 0.24, "sawtooth", 0.035, 0.6),
   hint: () => tone(700, 0.14, "sine", 0.06, 1.3),
+  lose: () => [392, 330, 262].forEach((f, i) => tone(f, 0.28, "triangle", 0.08, 0.95, i * 0.16)),
   /** A lullaby ending. */
   win: () =>
     [523, 659, 784, 659, 1047].forEach((f, i) => tone(f, 0.34, "sine", 0.09, 1, i * 0.15)),

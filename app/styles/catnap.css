@@ -163,6 +163,37 @@
   opacity: 0.55;
 }
 
+/* A wrong guess: here for good, and it cost a heart. */
+.cq-cross.is-miss {
+  width: 36%;
+  height: 36%;
+}
+.cq-cross.is-miss::before,
+.cq-cross.is-miss::after {
+  background: #d6283c;
+}
+
+.cq-hearts {
+  gap: 4px;
+}
+.cq-hearts .cq-heart {
+  color: #e8364f;
+  transition:
+    color 0.3s,
+    transform 0.3s;
+}
+.cq-hearts .cq-heart.is-spent {
+  color: color-mix(in srgb, var(--dg-ink) 20%, transparent);
+  transform: scale(0.82);
+}
+.cq-broken {
+  color: #e8364f;
+}
+.cq-quilt.is-lost .cq-board {
+  filter: saturate(0.45) brightness(0.85);
+  transition: filter 0.6s 0.5s;
+}
+
 .cq-sleeper {
   position: relative;
   width: 90%;
@@ -272,6 +303,12 @@
   .cq-hud-end {
     gap: 6px;
   }
+  .cq-hud {
+    max-width: 366px;
+  }
+  .cq-hud .dg-pill svg.fa-clock {
+    display: none;
+  }
   .cq-hud .dg-pill {
     padding: 7px 10px;
     font-size: 0.95rem;
@@ -292,7 +329,7 @@
 
 @media (max-width: 350px) {
   .cq-tools .dg-btn svg,
-  .cq-hud .dg-pill svg {
+  .cq-hud .dg-pill:not(.cq-hearts) svg {
     display: none;
   }
 }
@@ -416,6 +453,9 @@
     --cq-thread: #d9cdf0;
     --cq-print: rgba(255, 255, 255, 0.09);
     --cq-cross: rgba(255, 255, 255, 0.72);
+  }
+  .cq-cross.is-miss {
+    filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff);
   }
   .cq-fabric-0 {
     --fabric: #a84d69;

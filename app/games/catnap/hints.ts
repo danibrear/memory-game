@@ -69,15 +69,6 @@ export function getHint(puzzle: Puzzle, board: Mark[]): Hint | null {
   const cats = cellsWith(board, CAT);
   const crosses = cellsWith(board, CROSS);
 
-  const wrongCat = cats.find((c) => !answer.has(c));
-  if (wrongCat !== undefined) {
-    return {
-      text: "This cat is in the wrong bed. Try picking it up.",
-      because: [],
-      targets: [wrongCat],
-      action: EMPTY,
-    };
-  }
   const wrongCross = crosses.find((c) => answer.has(c));
   if (wrongCross !== undefined) {
     return {
