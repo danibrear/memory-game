@@ -2,6 +2,7 @@ import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import {
   faArrowRight,
   faBrain,
+  faCat,
   faChildren,
   faCircle,
   faCircleDot,
@@ -61,6 +62,17 @@ export interface Game {
 }
 
 export const GAMES: Game[] = [
+  {
+    id: "catnap",
+    name: "Catnap Quilt",
+    path: "/catnap",
+    description: "Tuck one cat into every row, column and patch. A cozy logic puzzle!",
+    icon: faCat,
+    category: "puzzle",
+    colors: { from: "#c4b5fd", to: "#7c5cc4" },
+    players: "1 player",
+    isNew: true,
+  },
   {
     id: "playground",
     name: "Playground Pals",

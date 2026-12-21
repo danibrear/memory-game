@@ -1,0 +1,488 @@
+/* =====================================================================
+ * Catnap Quilt (cq-*)
+ * The quilt is a grid of buttons with one SVG on top for the seams. Every
+ * patch has its own print as well as its own color, so patches can be told
+ * apart without relying on color alone.
+ * ===================================================================== */
+
+.cq-play {
+  --cq-ink: #3a2c4a;
+  --cq-seam: #55406b;
+  --cq-thread: #fff8ea;
+  --cq-print: rgba(255, 255, 255, 0.3);
+  --cq-cross: rgba(50, 34, 68, 0.62);
+  /* As big as fits: width on a phone, height on a laptop or sideways tablet. */
+  --board: clamp(248px, min(100vw - 36px, 100dvh - 362px), 600px);
+  --cell: calc(var(--board) / var(--n));
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 10px 10px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.cq-hud {
+  width: 100%;
+  max-width: max(var(--board) + 16px, 330px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cq-hud .dg-btn--round {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.cq-stats,
+.cq-hud-end {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- The quilt ---------- */
+
+.cq-quilt {
+  position: relative;
+  flex: none;
+  width: var(--board);
+  height: var(--board);
+  border-radius: 16px;
+  /* The binding round the edge */
+  box-shadow:
+    0 0 0 6px var(--cq-seam),
+    0 18px 34px -12px rgba(40, 24, 80, 0.5);
+}
+.cq-board {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  display: grid;
+  grid-template-rows: repeat(var(--n), 1fr);
+  background: var(--cq-seam);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.cq-row {
+  display: grid;
+  grid-template-columns: repeat(var(--n), 1fr);
+  min-height: 0;
+}
+.cq-cell {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background-color: var(--fabric);
+  box-shadow: inset 0 0 0 0.5px rgba(40, 24, 60, 0.28);
+  cursor: pointer;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.cq-cell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--print);
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .cq-quilt:not(.is-won) .cq-cell:hover::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.24);
+  }
+}
+.cq-cell:focus {
+  outline: none;
+}
+.cq-cell:focus-visible {
+  outline: 3px solid var(--cq-ink);
+  outline-offset: -5px;
+  border-radius: 8px;
+}
+
+.cq-seams {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.cq-seam,
+.cq-thread {
+  fill: none;
+  stroke-linecap: round;
+}
+.cq-seam {
+  stroke: var(--cq-seam);
+  stroke-width: 0.085;
+}
+.cq-thread {
+  stroke: var(--cq-thread);
+  stroke-width: 0.022;
+  stroke-dasharray: 0.1 0.1;
+  stroke-dashoffset: -0.05;
+  stroke-linecap: butt;
+}
+
+/* ---------- What goes on a square ---------- */
+
+/* A little cross-stitch */
+.cq-cross {
+  position: relative;
+  width: 30%;
+  height: 30%;
+  animation: cq-pop 0.16s ease-out;
+}
+.cq-cross::before,
+.cq-cross::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 122%;
+  height: max(2.5px, 18%);
+  border-radius: 99px;
+  background: var(--cq-cross);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.cq-cross::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+.cq-cross.is-auto {
+  opacity: 0.55;
+}
+
+.cq-sleeper {
+  position: relative;
+  width: 90%;
+  height: 90%;
+  animation: cq-plop 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.cq-cat {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 88%;
+  animation: cq-breathe 3.2s ease-in-out infinite;
+}
+.cq-sleeper.is-grumpy {
+  border-radius: 28%;
+  background: rgba(214, 40, 60, 0.85);
+  box-shadow: 0 0 0 2px #fff;
+}
+.cq-sleeper.is-grumpy .cq-cat {
+  animation: cq-shiver 0.4s ease-in-out 2;
+}
+.cq-sleeper.is-ghost {
+  position: absolute;
+  opacity: 0.6;
+}
+
+.cq-cross.is-ghost {
+  width: 44%;
+  height: 44%;
+  filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff);
+}
+.cq-cross.is-ghost::before,
+.cq-cross.is-ghost::after {
+  background: #d6283c;
+}
+
+/* ---------- Hints ---------- */
+
+.cq-quilt.has-hint .cq-cell:not(.is-because, .is-target) {
+  filter: brightness(0.62) saturate(0.7);
+}
+.cq-cell.is-because {
+  box-shadow: inset 0 0 0 3px #fff;
+}
+.cq-cell.is-target {
+  animation: cq-glow 1.1s ease-in-out infinite;
+}
+
+/* Tall enough for the longest hint, so the quilt never jumps. */
+.cq-note {
+  width: 100%;
+  max-width: 460px;
+  min-height: 104px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  line-height: 1.4;
+}
+.cq-note p {
+  margin: 0;
+  text-wrap: balance;
+}
+.cq-tip {
+  color: var(--dg-muted);
+}
+.cq-note.is-hint {
+  padding: 10px 14px 13px;
+  border-radius: 18px;
+  background: var(--dg-surface);
+  border: 1px solid var(--dg-border);
+}
+.cq-note-actions,
+.cq-tools {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+.cq-tools .dg-btn {
+  min-height: 44px;
+  padding-inline: 15px;
+}
+.cq-note--won {
+  gap: 12px;
+  animation: dgRise 0.45s 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.cq-won-title {
+  margin: 0;
+  font-family: var(--dg-display);
+  font-weight: 700;
+  font-size: 1.9rem;
+  line-height: 1.1;
+}
+.cq-quilt.is-won .cq-sleeper {
+  animation: dgWave 0.6s var(--wave) ease-in-out;
+}
+.cq-quilt.is-won .cq-cross {
+  opacity: 0;
+  transition: opacity 0.5s;
+}
+
+@media (max-width: 420px) {
+  .cq-hud,
+  .cq-stats,
+  .cq-hud-end {
+    gap: 6px;
+  }
+  .cq-hud .dg-pill {
+    padding: 7px 10px;
+    font-size: 0.95rem;
+    gap: 6px;
+  }
+  .cq-hud .dg-btn--round {
+    width: 40px;
+    height: 40px;
+  }
+  .cq-tools {
+    gap: 7px;
+  }
+  .cq-tools .dg-btn {
+    padding-inline: 11px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 350px) {
+  .cq-tools .dg-btn svg,
+  .cq-hud .dg-pill svg {
+    display: none;
+  }
+}
+/* A phone on its side: quilt on the left, everything else on the right. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .cq-play {
+    --board: clamp(200px, 100dvh - 108px, 400px);
+    max-width: 800px;
+    display: grid;
+    grid-template: "quilt hud" auto "quilt note" 1fr "quilt tools" auto / auto 1fr;
+    column-gap: 26px;
+    row-gap: 6px;
+    justify-items: center;
+  }
+  .cq-quilt {
+    grid-area: quilt;
+  }
+  .cq-hud {
+    grid-area: hud;
+  }
+  .cq-note {
+    grid-area: note;
+  }
+  .cq-note--won {
+    grid-row: note / tools;
+  }
+  .cq-tools {
+    grid-area: tools;
+  }
+}
+
+/* ---------- Menus ---------- */
+
+.cq-rules {
+  margin: 0;
+  padding-left: 1.2em;
+  list-style: disc;
+  text-align: left;
+  line-height: 1.45;
+}
+.cq-rules li + li {
+  margin-top: 6px;
+}
+.cq-rules li::marker {
+  color: var(--g-to);
+}
+.cq-keys {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--dg-muted);
+}
+.cq-switch {
+  margin: 0 !important;
+  text-align: left;
+}
+.cq-switch .Mui-checked {
+  color: var(--g-to) !important;
+}
+.cq-switch .Mui-checked + .MuiSwitch-track {
+  background-color: var(--g-to) !important;
+}
+.cq-sewing {
+  padding-top: 18vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.cq-sewing-cat {
+  width: 120px;
+  height: 120px;
+}
+
+/* ---------- Fabrics (names are in games/catnap/hints.ts) ---------- */
+
+.cq-fabric-0 {
+  --fabric: #f3a6b8;
+  --print: radial-gradient(circle at 50% 50%, var(--cq-print) 12%, transparent 13%) 0 0 / 33.34% 33.34%;
+}
+.cq-fabric-1 {
+  --fabric: #92c8ef;
+  --print: linear-gradient(90deg, var(--cq-print) 30%, transparent 30%) 0 0 / 25% 100%;
+}
+.cq-fabric-2 {
+  --fabric: #f8de7e;
+  --print: linear-gradient(90deg, var(--cq-print) 50%, transparent 50%) 0 0 / 50% 100%, linear-gradient(var(--cq-print) 50%, transparent 50%) 0 0 / 100% 50%;
+}
+.cq-fabric-3 {
+  --fabric: #a3d09a;
+  --print: repeating-linear-gradient(45deg, var(--cq-print) 0 10%, transparent 10% 25%);
+}
+.cq-fabric-4 {
+  --fabric: #c5b3ec;
+  --print: radial-gradient(circle at 25% 25%, var(--cq-print) 9%, transparent 10%) 0 0 / 50% 50%, radial-gradient(circle at 75% 75%, var(--cq-print) 9%, transparent 10%) 0 0 / 50% 50%;
+}
+.cq-fabric-5 {
+  --fabric: #fbb98c;
+  --print: linear-gradient(var(--cq-print) 30%, transparent 30%) 0 0 / 100% 25%;
+}
+.cq-fabric-6 {
+  --fabric: #6cc7bd;
+  --print: conic-gradient(var(--cq-print) 25%, transparent 0 50%, var(--cq-print) 0 75%, transparent 0) 0 0 / 50% 50%;
+}
+.cq-fabric-7 {
+  --fabric: #f3ead8;
+  --print: radial-gradient(circle at 50% 50%, transparent 24%, var(--cq-print) 25% 34%, transparent 35%) 0 0 / 50% 50%;
+}
+.cq-fabric-8 {
+  --fabric: #7e9ad4;
+  --print: repeating-linear-gradient(-45deg, var(--cq-print) 0 5%, transparent 5% 12.5%);
+}
+.cq-fabric-9 {
+  --fabric: #c19a80;
+  --print: linear-gradient(90deg, var(--cq-print) 12%, transparent 12%) 0 0 / 33.34% 100%, linear-gradient(var(--cq-print) 12%, transparent 12%) 0 0 / 100% 33.34%;
+}
+
+@media (prefers-color-scheme: dark) {
+  .cq-play {
+    --cq-ink: #ffffff;
+    --cq-seam: #17102a;
+    --cq-thread: #d9cdf0;
+    --cq-print: rgba(255, 255, 255, 0.09);
+    --cq-cross: rgba(255, 255, 255, 0.72);
+  }
+  .cq-fabric-0 {
+    --fabric: #a84d69;
+  }
+  .cq-fabric-1 {
+    --fabric: #3a7fae;
+  }
+  .cq-fabric-2 {
+    --fabric: #a98a2c;
+  }
+  .cq-fabric-3 {
+    --fabric: #4c8a50;
+  }
+  .cq-fabric-4 {
+    --fabric: #7a5bb5;
+  }
+  .cq-fabric-5 {
+    --fabric: #bd6c36;
+  }
+  .cq-fabric-6 {
+    --fabric: #1f7f78;
+  }
+  .cq-fabric-7 {
+    --fabric: #8d8472;
+  }
+  .cq-fabric-8 {
+    --fabric: #3c5399;
+  }
+  .cq-fabric-9 {
+    --fabric: #6b4636;
+  }
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes cq-pop {
+  from {
+    transform: scale(0.3);
+  }
+}
+@keyframes cq-plop {
+  from {
+    transform: translateY(-22%) scale(0.6);
+    opacity: 0;
+  }
+}
+@keyframes cq-breathe {
+  50% {
+    transform: scale(1.02, 0.96);
+  }
+}
+@keyframes cq-shiver {
+  25% {
+    transform: translateX(-5%);
+  }
+  75% {
+    transform: translateX(5%);
+  }
+}
+@keyframes cq-glow {
+  50% {
+    filter: brightness(1.18);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cq-play *,
+  .cq-sewing * {
+    animation: none !important;
+  }
+}
