@@ -18,6 +18,7 @@ import type { Route } from "./+types/root";
 import "./app.css";
 import "./game-kit.css";
 import NavBar, { NAV_HEIGHT } from "./components/NavBar";
+import ShareTags from "./components/ShareTags";
 import Welcome from "./components/Welcome";
 import { theme } from "./theme";
 
@@ -26,7 +27,11 @@ import { theme } from "./theme";
 faConfig.autoAddCss = false;
 
 export const links: Route.LinksFunction = () => [
+  { rel: "icon", href: "/favicon.ico", sizes: "48x48" },
   { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+  { rel: "icon", type: "image/png", sizes: "96x96", href: "/favicon-96x96.png" },
+  { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
+  { rel: "manifest", href: "/manifest.webmanifest" },
   { rel: "preconnect", href: "https://fonts.googleapis.com" },
   {
     rel: "preconnect",
@@ -46,23 +51,6 @@ export function meta({}: Route.MetaArgs) {
       name: "description",
       content: "Free fun games made with love for the whole family!",
     },
-    { property: "og:title", content: "DaniB's Games" },
-    {
-      property: "og:description",
-      content: "Free fun games made with love for the whole family!",
-    },
-    { property: "og:url", content: "https://games.db.rocks" },
-    { property: "og:image", content: "https://games.db.rocks/og-image.png" },
-    { property: "og:image:width", content: "1200" },
-    { property: "og:image:height", content: "630" },
-    { property: "og:type", content: "website" },
-    { name: "twitter:card", content: "summary_large_image" },
-    { name: "twitter:title", content: "DaniB's Games" },
-    {
-      name: "twitter:description",
-      content: "Free fun games made with love for the whole family!",
-    },
-    { name: "twitter:image", content: "https://games.db.rocks/og-image.png" },
   ];
 }
 
@@ -80,7 +68,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="theme-color" content="#140f2e" />
+        <meta name="application-name" content="DaniB's Games" />
+        <meta name="apple-mobile-web-app-title" content="DaniB Games" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black" />
         <Meta />
+        <ShareTags />
         <Links />
       </head>
       <ThemeProvider theme={theme}>

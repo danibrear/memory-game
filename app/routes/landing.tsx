@@ -10,6 +10,7 @@ import { Box, Button, ButtonBase, Container, Link, Typography } from "@mui/mater
 import { useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import GameIconTile from "~/components/GameIconTile";
+import InstallCard from "~/components/install/InstallCard";
 import Logo from "~/components/Logo";
 import { NAV_BACKGROUND } from "~/components/NavBar";
 import {
@@ -680,6 +681,7 @@ export default function Landing() {
             }),
           })}>
           <RecentlyPlayed games={recent} />
+          <InstallCard />
 
           <SectionTitle>All games</SectionTitle>
           <CategoryFilter value={filter} onChange={setFilter} />
@@ -712,6 +714,13 @@ export default function Landing() {
         <Logo size={32} />
         <Typography variant="body2" sx={{ maxWidth: 360 }}>
           Every game saves in your browser — nothing is ever tracked.
+        </Typography>
+        <Typography
+          variant="body2"
+          component={RouterLink}
+          to="/install"
+          sx={{ py: 0.5, fontWeight: 600, color: "text.secondary" }}>
+          Add to your home screen
         </Typography>
         <Typography
           variant="body2"

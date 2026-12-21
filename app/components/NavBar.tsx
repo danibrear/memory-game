@@ -1,5 +1,6 @@
 import { faShuffle } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import AddToHomeScreenRoundedIcon from "@mui/icons-material/AddToHomeScreenRounded";
 import CloseIcon from "@mui/icons-material/Close";
 import HomeRoundedIcon from "@mui/icons-material/HomeRounded";
 import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
@@ -27,6 +28,7 @@ import {
 } from "~/gameCatalog";
 import { DISPLAY_FONT } from "~/theme";
 import { recordGameVisit } from "~/utils/recentGames";
+import { useInstallPrompt } from "~/utils/useInstallPrompt";
 import GameIconTile from "./GameIconTile";
 import Logo from "./Logo";
 
@@ -158,6 +160,7 @@ export default function NavBar() {
   const menuAnchor = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const { isInstalled } = useInstallPrompt();
 
   // Close menus and remember the game on every navigation.
   useEffect(() => {
@@ -476,6 +479,36 @@ export default function NavBar() {
               ))}
             </Box>
           ))}
+          {!isInstalled && (
+            <ButtonBase
+              component={RouterLink}
+              to="/install"
+              onClick={() => setDrawerOpen(false)}
+              sx={{
+                width: "100%",
+                justifyContent: "flex-start",
+                gap: 1.5,
+                p: 1,
+                borderRadius: 3,
+                color: "white",
+                fontWeight: 700,
+                background: "transparent",
+                "&:hover": { background: HOVER_BG },
+              }}>
+              <Box
+                sx={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: "11px",
+                  display: "grid",
+                  placeItems: "center",
+                  background: "rgba(255,255,255,0.1)",
+                }}>
+                <AddToHomeScreenRoundedIcon fontSize="small" />
+              </Box>
+              Add to home screen
+            </ButtonBase>
+          )}
         </Box>
       </Drawer>
     </AppBar>
