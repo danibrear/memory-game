@@ -1110,3 +1110,156 @@
     animation: none;
   }
 }
+
+/* ---------- Balloon cart: Balloon Bunch ---------- */
+
+.pg-truck-btn.is-balloon {
+  background: linear-gradient(180deg, #7dd3fc, #0ea5e9) !important;
+}
+.pg-shop.is-balloon.dg-dialog {
+  background:
+    radial-gradient(circle at 12% 0%, #e0f2fe 0, transparent 45%),
+    radial-gradient(circle at 100% 100%, #fce7f3 0, transparent 40%),
+    var(--dg-surface);
+}
+.pg-shop-counter.is-sky {
+  place-items: center;
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.9) 0 12%, transparent 13%),
+    radial-gradient(circle at 70% 60%, rgba(255, 255, 255, 0.7) 0 9%, transparent 10%),
+    linear-gradient(180deg, #bae6fd, #e0f2fe);
+}
+.pg-shop-shapes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.pg-shop-flavor.is-shape {
+  min-height: 56px;
+  flex-direction: row;
+  gap: 6px;
+}
+.pg-balloon-pop {
+  animation: pg-balloon 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+@keyframes pg-balloon {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------- Lost & Found: matching cards ---------- */
+
+.pg-lost-btn {
+  background: linear-gradient(180deg, #c4b5fd, #8b5cf6) !important;
+  animation: pg-gift 1.6s ease-in-out infinite;
+}
+.pg-shop.is-lost.dg-dialog {
+  max-width: 620px !important;
+  background:
+    radial-gradient(circle at 12% 0%, #ede9fe 0, transparent 45%),
+    radial-gradient(circle at 100% 100%, #fef9c3 0, transparent 40%),
+    var(--dg-surface);
+}
+.pg-shop.is-lost .pg-shop-bubble {
+  border-color: #c4b5fd;
+  min-height: 72px;
+  padding-left: 16px;
+}
+.pg-shop.is-lost .pg-shop-bubble::before {
+  border-color: #c4b5fd;
+}
+.pg-memory {
+  display: grid;
+  gap: 10px;
+  perspective: 900px;
+}
+.pg-card {
+  aspect-ratio: 1;
+  min-height: 72px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.pg-card:focus-visible {
+  outline: 3px solid color-mix(in srgb, #8b5cf6 55%, transparent);
+  outline-offset: 3px;
+  border-radius: 16px;
+}
+.pg-card-inner {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.35s ease;
+}
+.pg-card.is-up .pg-card-inner {
+  transform: rotateY(180deg);
+}
+.pg-card-back,
+.pg-card-face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  border: 2px solid #2a1d3a;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  box-shadow: 0 3px 0 rgba(42, 29, 58, 0.25);
+}
+.pg-card-back {
+  background:
+    radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.35) 0 10%, transparent 11%),
+    radial-gradient(circle at 75% 70%, rgba(255, 255, 255, 0.25) 0 8%, transparent 9%),
+    linear-gradient(135deg, #a78bfa, #7c3aed);
+  color: #fff;
+  font-family: var(--dg-display);
+  font-weight: 700;
+  font-size: 2rem;
+}
+.pg-card:hover:not(.is-up) .pg-card-back {
+  filter: brightness(1.08);
+}
+.pg-card-face {
+  transform: rotateY(180deg);
+  font-size: clamp(1.8rem, 6vw, 2.6rem);
+  line-height: 1;
+}
+.pg-card.is-matched .pg-card-face {
+  box-shadow:
+    0 0 0 3px #facc15,
+    0 3px 0 rgba(42, 29, 58, 0.25);
+}
+.pg-card-face.is-mini {
+  position: static;
+  width: 56px;
+  height: 56px;
+  transform: none;
+  font-size: 1.8rem;
+}
+.pg-found-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-lost-btn,
+  .pg-balloon-pop {
+    animation: none;
+  }
+  .pg-card-inner {
+    transition: none;
+  }
+}

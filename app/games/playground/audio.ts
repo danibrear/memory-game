@@ -58,6 +58,16 @@ export const sfx = {
   },
   /** Ding-ding! A cone handed over. */
   serve: () => [1047, 1319, 1568].forEach((f, i) => tone(f, 0.16, "triangle", 0.06, 1, i * 0.07)),
+  /** A squeaky puff as a balloon fills up. */
+  balloon: () => tone(380 + Math.random() * 80, 0.22, "triangle", 0.05, 2.1),
+  pop: () => tone(900, 0.06, "square", 0.04, 0.3),
+  /** A soft card flip. */
+  flip: () => tone(500, 0.06, "triangle", 0.05, 1.5),
+  /** A gentle "uh oh" when a kid loses their toys. */
+  lost: () => [659, 587, 523].forEach((f, i) => tone(f, 0.16, "sine", 0.05, 1, i * 0.14)),
+  /** A whistly tune for the balloon cart (an original jingle). */
+  cart: () =>
+    [523, 659, 784, 1047, 988, 784, 880, 1047].forEach((f, i) => tone(f, 0.14, "sine", 0.045, 1, i * 0.13)),
   /** The truck's little music-box tune as it pulls up (an original jingle). */
   truck: () =>
     [784, 659, 784, 880, 784, 659, 523, 587, 659].forEach((f, i) =>

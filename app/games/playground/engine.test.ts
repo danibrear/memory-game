@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { mulberry32 } from "~/games/towerdefense/art";
-import { CHUNK, COLS, GATE_TILES, TRUCK_FIRST_MS, TRUCK_PARK_X, TRUCK_STAY_MS, OFFLINE_CAP_MIN, START_ORIGIN, landPrice } from "./config";
+import { LOST_FIRST_MS, CHUNK, COLS, GATE_TILES, TRUCK_FIRST_MS, TRUCK_PARK_X, TRUCK_STAY_MS, OFFLINE_CAP_MIN, START_ORIGIN, landPrice } from "./config";
 import { activeGoals, claimGift, claimGoal, giftReady, giftValue } from "./goals";
 import {
   addKid,
   buyPlot,
   callTruck,
   closeTruck,
+  findToys,
+  lostKid,
   serveKid,
   truckFans,
   buyablePlots,
@@ -384,5 +386,46 @@ describe("ice cream truck", () => {
     expect(park.truck).toBeNull();
     const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
     expect(back.icecreamsServed).toBe(2);
+  });
+});
+
+describe("balloon cart and lost toys", () => {
+  it("takes turns with the ice cream truck, and balloons float with kids", () => {
+    const park = createPark();
+    const kid = addKid(park, { name: "A", look: randomLook(), own: true, inside: true });
+    callTruck(park);
+    expect(park.truck?.kind).toBe("icecream");
+    closeTruck(park);
+    Object.assign(park, { truck: null });
+    callTruck(park);
+    expect(park.truck?.kind).toBe("balloon");
+    run(park, 10_000);
+    serveKid(park, kid.id, 7, "#ef4444");
+    expect(kid.balloon).toBe("#ef4444");
+    expect(park.balloonsMade).toBe(1);
+    expect(park.icecreamsServed).toBe(0);
+    run(park, 5 * 60_000);
+    expect(kid.balloon).toBeNull();
+  });
+
+  it("a kid loses their toys now and then, and finding them pays", () => {
+    const park = createPark();
+    park.nextTruck = Infinity;
+    for (let i = 0; i < 3; i++) addKid(park, { name: `K${i}`, look: randomLook(), own: true, inside: true });
+    let lostEv = null;
+    for (let t = 0; t < LOST_FIRST_MS + 5000 && !lostEv; t += 50) lostEv = step(park, 50).kidLost;
+    expect(lostEv).not.toBeNull();
+    const k = lostKid(park)!;
+    expect(k.lost).toBe(true);
+    run(park, 20_000);
+    expect(lostKid(park)).toBe(k); // still waiting for help
+    const before = park.smiles;
+    findToys(park, k.id, 18);
+    expect(park.smiles).toBe(before + 18);
+    expect(lostKid(park)).toBeNull();
+    expect(park.toysFound).toBe(1);
+    expect(park.nextLost).toBeGreaterThan(park.time);
+    const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
+    expect(back.toysFound).toBe(1);
   });
 });

@@ -61,6 +61,13 @@ export const TRUCK_FAN_CHANCE = 0.35;
 export const TRUCK_MAX_FANS = 6;
 /** How long a kid waits for ice cream before going back to play. */
 export const TRUCK_PATIENCE_MS = 35_000;
+/** How long a kid carries a balloon from the balloon cart. */
+export const BALLOON_MS = 4 * 60_000;
+
+// ─── Lost & Found ─────────────────────────────────────────────────────────────
+/** A kid loses their toys now and then; she helps with a matching game. */
+export const LOST_FIRST_MS = 100_000;
+export const LOST_EVERY_MS: [number, number] = [150_000, 260_000];
 
 /** Visitors who wander in on their own. Kids the player makes never leave. */
 export const MAX_KIDS = 60;

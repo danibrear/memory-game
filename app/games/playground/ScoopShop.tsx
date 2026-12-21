@@ -4,8 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { KitButton, KitDialog } from "~/components/game/GameKit";
 import type { Game } from "~/gameCatalog";
 import { sfx } from "./audio";
-import type { KidLook } from "./config";
-import { KidPortrait } from "./KidPortrait";
+import { ShopCustomer, cx, type Customer } from "./ShopFrame";
 import {
   FLAVOR,
   FLAVORS,
@@ -23,14 +22,7 @@ import {
   type ToppingId,
 } from "./scoops";
 
-export interface Customer {
-  /** The kid's id in the park, or a negative number for a passer-by. */
-  id: number;
-  name: string;
-  look: KidLook;
-}
-
-const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
+export type { Customer };
 
 // ─── Cone art (SVG) ───────────────────────────────────────────────────────────
 
@@ -298,34 +290,17 @@ export function ScoopShop({
         kid &&
         order && (
           <div className="pg-shop-body">
-            <div className="pg-shop-top">
-              <div className="pg-shop-kid">
-                <div className={cx("pg-shop-portrait", phase === "happy" && "is-happy")}>
-                  <KidPortrait look={kid.look} size={84} />
-                </div>
-                <strong>{kid.name}</strong>
-                <span className="pg-shop-count">
-                  {n + 1} of {line.length}
-                </span>
-              </div>
-              <div className="pg-shop-bubble" aria-live="polite">
-                <div className="pg-shop-order">
-                  <ConeArt cone={order} size={112} label={`${kid.name} wants: ${describe(order)}`} />
-                </div>
-                <p>
-                  {say ?? (order.scoops.length === 1 && order.topping === "none" ? "Can I have this one, please?" : "Can I have this, please? Bottom scoop first!")}
-                </p>
-                {phase === "happy" && <span className="pg-shop-gain">+{lastGain} 😊</span>}
-              </div>
-              {line.length > n + 1 && (
-                <div className="pg-shop-line" aria-label={`${line.length - n - 1} more in line`}>
-                  {line.slice(n + 1, n + 4).map((c) => (
-                    <KidPortrait key={c.id} look={c.look} size={40} />
-                  ))}
-                  {line.length - n - 1 > 3 && <span>+{line.length - n - 4}</span>}
-                </div>
-              )}
-            </div>
+            <ShopCustomer
+              line={line}
+              n={n}
+              happy={phase === "happy"}
+              gain={phase === "happy" ? lastGain : null}
+              order={<ConeArt cone={order} size={112} label={`${kid.name} wants: ${describe(order)}`} />}
+              say={
+                say ??
+                (order.scoops.length === 1 && order.topping === "none" ? "Can I have this one, please?" : "Can I have this, please? Bottom scoop first!")
+              }
+            />
 
             <div className="pg-shop-work">
               <div className={cx("pg-shop-counter", shake > 0 && `is-shake-${shake % 2}`)}>

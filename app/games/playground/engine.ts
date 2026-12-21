@@ -49,6 +49,9 @@ import {
   type KidLook,
   type PieceId,
   TRUCK_EVERY_MS,
+  BALLOON_MS,
+  LOST_EVERY_MS,
+  LOST_FIRST_MS,
   TRUCK_FAN_CHANCE,
   TRUCK_MAX_FANS,
   TRUCK_PATIENCE_MS,
@@ -167,12 +170,20 @@ export interface Kid {
   doing: string;
   /** A Super Star visitor: doubles smiles while in the park. */
   special: boolean;
-  /** Got an ice cream from the truck this visit. */
+  /** Got a treat from the visiting cart this visit. */
   treat: boolean;
+  /** Carrying a balloon (its color), until park.time reaches balloonUntil. */
+  balloon: string | null;
+  balloonUntil: number;
+  /** Lost their toys: tap them to play the Lost & Found matching game. */
+  lost: boolean;
 }
 
-/** The ice cream truck that visits now and then. */
+export type VendorKind = "icecream" | "balloon";
+
+/** The cart or truck that visits the gate now and then. */
 export interface Truck {
+  kind: VendorKind;
   phase: "coming" | "parked" | "going";
   /** Left edge, in tiles. */
   x: number;
@@ -235,7 +246,13 @@ export interface Park {
   truck: Truck | null;
   /** park.time when the next truck turns up. */
   nextTruck: number;
+  /** Which visitor came last, so they take turns. */
+  lastVendor: VendorKind | null;
   icecreamsServed: number;
+  balloonsMade: number;
+  /** park.time when a kid next loses their toys. */
+  nextLost: number;
+  toysFound: number;
 }
 
 export interface StepEvents {
@@ -248,8 +265,10 @@ export interface StepEvents {
   superStar: Kid | null;
   /** The park's star rating went up to this. */
   newStars: number;
-  /** The ice cream truck just parked by the gate. */
+  /** The ice cream truck (or balloon cart) just parked by the gate. */
   truckArrived: boolean;
+  /** A kid just lost their toys. */
+  kidLost: Kid | null;
 }
 
 // ─── Grid helpers ─────────────────────────────────────────────────────────────
@@ -653,6 +672,9 @@ export function addKid(
     doing: "Arriving",
     special: false,
     treat: false,
+    balloon: null,
+    balloonUntil: 0,
+    lost: false,
   };
   if (o.inside) {
     const spot = randomWalkable(park);
@@ -1030,6 +1052,10 @@ export const THOUGHT: Record<PieceId, string> = {
 };
 
 function goLeave(park: Park, k: Kid) {
+  if (k.lost) {
+    k.lost = false;
+    park.nextLost = park.time + 20_000;
+  }
   const gate = { x: Math.floor(GATE_INSIDE.x), y: Math.floor(GATE_INSIDE.y) };
   const path = findPath(park, tileOf(k), gate) ?? [];
   k.path = path.map((p) => ({ x: p.x + 0.5, y: p.y + 0.5 }));
@@ -1203,6 +1229,7 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
     if (k.bubble.ms <= 0) k.bubble = null;
   }
   k.pose = "stand";
+  if (k.balloon && park.time >= k.balloonUntil) k.balloon = null;
 
   switch (k.state) {
     case "enter": {
@@ -1246,7 +1273,7 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
         } else {
           k.idleFor = between(1200, 3200);
           setState(k, "idle");
-          if (k.doing === WAITING) {
+          if (isWaiting(k)) {
             // Wait by the gate for as long as the truck stays.
             k.idleFor = park.truck?.phase === "parked" ? TRUCK_PATIENCE_MS : 0;
           } else if (k.energy < 0.25 && k.own) {
@@ -1362,7 +1389,7 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
       k.pose = k.doing === "Resting on the grass" ? "sit" : "stand";
       if (k.timer >= k.idleFor) {
         if (k.doing === "Resting on the grass") k.energy = Math.min(1, k.energy + 0.35);
-        if (k.doing === WAITING) {
+        if (isWaiting(k)) {
           // Got tired of waiting: back to playing (they can still be served).
           k.doing = "Wandering";
           if (park.truck?.phase === "parked") say(k, "🛝", 1400);
@@ -1396,13 +1423,19 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
   }
 }
 
-// ─── Ice cream truck ─────────────────────────────────────────────────────────
+// ─── Visiting carts: ice cream truck, balloon cart ───────────────────────────
 
-const WAITING = "Waiting for ice cream";
+const WAIT_TEXT: Record<VendorKind, string> = {
+  icecream: "Waiting for ice cream",
+  balloon: "Waiting for a balloon",
+};
+const WAIT_EMOJI: Record<VendorKind, string> = { icecream: "🍦", balloon: "🎈" };
+const isWaiting = (k: Kid) => k.doing === WAIT_TEXT.icecream || k.doing === WAIT_TEXT.balloon;
 
-/** Kids gather just inside the gate, near where the truck parks. */
+/** Kids gather just inside the gate, near where the cart parks. */
 function goToTruck(park: Park, k: Kid): boolean {
-  const fans = park.kids.filter((o) => o.doing === WAITING).length;
+  const kind = park.truck?.kind ?? "icecream";
+  const fans = park.kids.filter(isWaiting).length;
   if (fans >= TRUCK_MAX_FANS) return false;
   const row = ROWS - 1;
   const spots: Pt[] = [];
@@ -1410,55 +1443,105 @@ function goToTruck(park: Park, k: Kid): boolean {
   if (!spots.length) return false;
   const spot = spots[Math.floor(rand() * spots.length)];
   if (!walkTo(park, k, spot, "idle")) return false;
-  k.doing = WAITING;
+  k.doing = WAIT_TEXT[kind];
   k.idleFor = TRUCK_PATIENCE_MS;
-  say(k, "🍦", 2200);
+  say(k, WAIT_EMOJI[kind], 2200);
   return true;
 }
 
-/** Kids waiting by the gate (first in line first), for the scoop game. */
+/** Kids waiting by the gate (first in line first), for the cart's mini game. */
 export function truckFans(park: Park): Kid[] {
-  return park.kids.filter((k) => k.doing === WAITING && !k.treat && k.state !== "leave" && k.state !== "exit");
+  return park.kids.filter((k) => isWaiting(k) && !k.treat && k.state !== "leave" && k.state !== "exit");
 }
 
 export const truckHere = (park: Park) => park.truck?.phase === "parked";
 
-/** Bring the truck now (used for testing and a "call the truck" moment). */
-export function callTruck(park: Park) {
+/** Bring a cart now. Without a kind, the ice cream truck and balloon cart take turns. */
+export function callTruck(park: Park, kind?: VendorKind) {
   if (park.truck) return;
-  park.truck = { phase: "coming", x: -TRUCK_W - 1, ms: 0, done: false };
+  const next: VendorKind = kind ?? (park.lastVendor === "icecream" ? "balloon" : "icecream");
+  park.truck = { kind: next, phase: "coming", x: -TRUCK_W - 1, ms: 0, done: false };
+  park.lastVendor = next;
 }
 
-/** A kid got their cone: happy, a bit of energy back, and back to playing. */
-export function serveKid(park: Park, kidId: number, smiles: number) {
+/**
+ * A kid got their treat: happy, a bit of energy back, and back to playing.
+ * Pass a balloon color for the balloon cart: they carry it around for a while.
+ */
+export function serveKid(park: Park, kidId: number, smiles: number, balloon?: string) {
   const k = kidById(park, kidId);
   if (smiles > 0) {
     park.smiles += smiles;
     park.totalSmiles += smiles;
   }
-  park.icecreamsServed++;
+  if (balloon) park.balloonsMade++;
+  else park.icecreamsServed++;
   if (!k) return;
   k.treat = true;
   k.energy = Math.min(1, k.energy + 0.3);
-  say(k, "🍦😋", 2600);
+  if (balloon) {
+    k.balloon = balloon;
+    k.balloonUntil = park.time + BALLOON_MS;
+  }
+  say(k, balloon ? "🎈😄" : "🍦😋", 2600);
   park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${smiles}`, ms: 0 });
-  if (k.doing === WAITING) {
-    k.doing = "Eating ice cream";
+  if (isWaiting(k)) {
+    k.doing = balloon ? "Showing off a balloon" : "Eating ice cream";
     k.idleFor = k.timer + 3500;
   }
 }
 
-/** Keep the truck parked while the player is scooping. */
+/** Keep the cart parked while the player is playing its mini game. */
 export function holdTruck(park: Park) {
   const tr = park.truck;
   if (tr?.phase === "parked") tr.ms = Math.min(tr.ms, TRUCK_STAY_MS - 8000);
 }
 
-/** Done scooping for this visit: the truck heads off soon. */
+/** Done for this visit: the cart heads off soon. */
 export function closeTruck(park: Park) {
   if (!park.truck) return;
   park.truck.done = true;
   park.truck.ms = Math.max(park.truck.ms, TRUCK_STAY_MS - 6000);
+}
+
+// ─── Lost & Found ────────────────────────────────────────────────────────────
+
+export const lostKid = (park: Park) => park.kids.find((k) => k.lost) ?? null;
+
+function stepLost(park: Park, ev: StepEvents) {
+  const lost = lostKid(park);
+  if (lost) {
+    // Keep a little "where are my toys?" bubble showing.
+    if (!lost.bubble) say(lost, "🧸❓", 1800);
+    return;
+  }
+  if (park.time < park.nextLost) return;
+  const pool = park.kids.filter((k) => !["enter", "leave", "exit", "gone"].includes(k.state));
+  if (!pool.length) {
+    park.nextLost = park.time + 10_000;
+    return;
+  }
+  // Own kids are favorites to help, but anyone can lose a toy.
+  const own = pool.filter((k) => k.own);
+  const from = own.length && rand() < 0.6 ? own : pool;
+  const k = from[Math.floor(rand() * from.length)];
+  k.lost = true;
+  say(k, "😢🧸❓", 2600);
+  ev.kidLost = k;
+}
+
+/** The toys were found: the kid cheers and smiles are earned. */
+export function findToys(park: Park, kidId: number, smiles: number) {
+  const k = kidById(park, kidId);
+  park.smiles += smiles;
+  park.totalSmiles += smiles;
+  park.toysFound++;
+  park.nextLost = park.time + between(LOST_EVERY_MS[0], LOST_EVERY_MS[1]);
+  if (!k) return;
+  k.lost = false;
+  k.energy = 1;
+  say(k, "🧸💖", 2800);
+  park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${smiles}`, ms: 0 });
 }
 
 function stepTruck(park: Park, dt: number, ev: StepEvents) {
@@ -1483,7 +1566,7 @@ function stepTruck(park: Park, dt: number, ev: StepEvents) {
     if (tr.ms >= TRUCK_STAY_MS) {
       tr.phase = "going";
       for (const k of park.kids) {
-        if (k.doing === WAITING) {
+        if (isWaiting(k)) {
           k.doing = "Wandering";
           k.idleFor = 0;
           if (k.state === "idle") say(k, "😢", 1500);
@@ -1505,7 +1588,7 @@ function stepTruck(park: Park, dt: number, ev: StepEvents) {
 export function step(park: Park, dtIn: number): StepEvents {
   const dt = Math.min(100, dtIn);
   park.time += dt;
-  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false, superStar: null, newStars: 0, truckArrived: false };
+  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false, superStar: null, newStars: 0, truckArrived: false, kidLost: null };
   const before = park.smiles;
   const starsBefore = parkStars(park);
 
@@ -1530,6 +1613,7 @@ export function step(park: Park, dtIn: number): StepEvents {
   }
 
   stepTruck(park, dt, ev);
+  stepLost(park, ev);
 
   for (const sp of park.sparkles) sp.ms += dt;
   park.sparkles = park.sparkles.filter((sp) => sp.ms < SPARKLE_MS);
@@ -1591,7 +1675,11 @@ export function emptyPark(): Park {
     giftStreak: 0,
     truck: null,
     nextTruck: TRUCK_FIRST_MS,
+    lastVendor: null,
     icecreamsServed: 0,
+    balloonsMade: 0,
+    nextLost: LOST_FIRST_MS,
+    toysFound: 0,
   };
 }
 
@@ -1641,6 +1729,8 @@ export interface SavedPark {
   lastGift?: string;
   giftStreak?: number;
   icecreamsServed?: number;
+  balloonsMade?: number;
+  toysFound?: number;
 }
 
 export function serialize(park: Park, now: number): SavedPark {
@@ -1666,6 +1756,8 @@ export function serialize(park: Park, now: number): SavedPark {
     lastGift: park.lastGift,
     giftStreak: park.giftStreak,
     icecreamsServed: park.icecreamsServed,
+    balloonsMade: park.balloonsMade,
+    toysFound: park.toysFound,
   };
 }
 
@@ -1688,6 +1780,8 @@ export function deserialize(saved: SavedPark): Park {
   park.lastGift = saved.lastGift ?? "";
   park.giftStreak = saved.giftStreak ?? 0;
   park.icecreamsServed = saved.icecreamsServed ?? 0;
+  park.balloonsMade = saved.balloonsMade ?? 0;
+  park.toysFound = saved.toysFound ?? 0;
   const oldCols = saved.cols ?? 16;
   for (const i of saved.paths ?? []) {
     const x = (i % oldCols) + ox;

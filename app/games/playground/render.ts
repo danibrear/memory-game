@@ -333,9 +333,109 @@ function wheel(ctx: Ctx, x: number, y: number, s: number, spin: number) {
   }
 }
 
+/** One balloon on a string, tied at (hx, hy). Shapes: round, heart, star. */
+export function drawBalloon(
+  ctx: Ctx,
+  hx: number,
+  hy: number,
+  bx: number,
+  by: number,
+  r: number,
+  color: string,
+  shape: "round" | "heart" | "star" = "round",
+) {
+  ctx.strokeStyle = "rgba(42,29,58,0.7)";
+  ctx.lineWidth = Math.max(1, r * 0.08);
+  ctx.beginPath();
+  ctx.moveTo(hx, hy);
+  ctx.quadraticCurveTo((hx + bx) / 2 + r * 0.4, (hy + by) / 2, bx, by + r);
+  ctx.stroke();
+  ctx.beginPath();
+  if (shape === "heart") {
+    ctx.moveTo(bx, by + r);
+    ctx.bezierCurveTo(bx - r * 1.6, by - r * 0.1, bx - r * 0.7, by - r * 1.3, bx, by - r * 0.45);
+    ctx.bezierCurveTo(bx + r * 0.7, by - r * 1.3, bx + r * 1.6, by - r * 0.1, bx, by + r);
+  } else if (shape === "star") {
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const rr = i % 2 ? r * 0.5 : r * 1.1;
+      ctx.lineTo(bx + Math.cos(a) * rr, by + Math.sin(a) * rr);
+    }
+    ctx.closePath();
+  } else {
+    ctx.ellipse(bx, by, r * 0.85, r, 0, 0, TAU);
+  }
+  ctx.fillStyle = color;
+  ctx.fill();
+  ink(ctx, r * 2.2, 0.55);
+  circle(ctx, bx - r * 0.3, by - r * 0.35, r * 0.18, "rgba(255,255,255,0.6)");
+  // Little knot.
+  ctx.beginPath();
+  ctx.moveTo(bx - r * 0.14, by + r * 1.12);
+  ctx.lineTo(bx, by + r * 0.92);
+  ctx.lineTo(bx + r * 0.14, by + r * 1.12);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+const CART_BALLOONS = ["#ef4444", "#f59e0b", "#facc15", "#22c55e", "#3b82f6", "#a855f7", "#ec4899"];
+
+function drawBalloonCart(ctx: Ctx, park: Park, s: number, t: number) {
+  const tr = park.truck!;
+  const moving = tr.phase !== "parked";
+  const cx = (tr.x + TRUCK_W / 2) * s;
+  const ground = (TRUCK_GROUND + TOP) * s;
+  const bob = moving ? Math.sin(t * 0.03) * s * 0.02 : 0;
+  shadow(ctx, cx, ground + s * 0.04, s * 1.3, s * 0.15, 0.22);
+  // Balloons first, so the cart sits in front of their strings.
+  const tie = { x: cx + s * 0.55, y: ground - s * 1.25 + bob };
+  CART_BALLOONS.forEach((c, i) => {
+    const a = -Math.PI / 2 + (i - 3) * 0.32;
+    const sway = Math.sin(t * 0.002 + i) * s * 0.06;
+    const len = s * (1.05 + (i % 3) * 0.22);
+    drawBalloon(ctx, tie.x, tie.y, tie.x + Math.cos(a) * len + sway, tie.y + Math.sin(a) * len, s * 0.26, c, i === 2 ? "star" : i === 5 ? "heart" : "round");
+  });
+  // Pole.
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = Math.max(1.5, s * 0.06);
+  ctx.beginPath();
+  ctx.moveTo(tie.x, ground - s * 0.6 + bob);
+  ctx.lineTo(tie.x, tie.y);
+  ctx.stroke();
+  // Cart box with stripes and a label.
+  const bw = s * 2.1;
+  const bx = cx - bw / 2;
+  const by = ground - s * 0.95 + bob;
+  roundBox(ctx, bx, by, bw, s * 0.62, s * 0.12, "#e0f2fe", s);
+  for (let i = 0; i < 6; i++) {
+    ctx.fillStyle = i % 2 ? "#38bdf8" : "#e0f2fe";
+    ctx.fillRect(bx + s * 0.05 + (i * (bw - s * 0.1)) / 6, by + s * 0.4, (bw - s * 0.1) / 6, s * 0.16);
+  }
+  ctx.fillStyle = "#0c4a6e";
+  ctx.font = `700 ${Math.max(7, Math.round(s * 0.2))}px Fredoka, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("BALLOONS", cx, by + s * 0.2);
+  // Handle and wheels.
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = Math.max(1.5, s * 0.05);
+  ctx.beginPath();
+  ctx.moveTo(bx, by + s * 0.2);
+  ctx.lineTo(bx - s * 0.35, by - s * 0.05);
+  ctx.stroke();
+  const spin = (tr.x * 2.2) % TAU;
+  wheel(ctx, bx + s * 0.4, ground - s * 0.12, s, spin);
+  wheel(ctx, bx + bw - s * 0.4, ground - s * 0.12, s, spin);
+}
+
 function drawTruck(ctx: Ctx, park: Park, s: number, t: number) {
   const tr = park.truck;
   if (!tr) return;
+  if (tr.kind === "balloon") {
+    drawBalloonCart(ctx, park, s, t);
+    return;
+  }
   const moving = tr.phase !== "parked";
   const x0 = tr.x * s;
   const ground = (TRUCK_GROUND + TOP) * s;
@@ -449,7 +549,7 @@ function drawTruckCall(ctx: Ctx, park: Park, s: number, t: number) {
   if (!tr || tr.phase !== "parked" || tr.done) return;
   const cx = (tr.x + TRUCK_W / 2) * s;
   const y = (TRUCK_GROUND + TOP - TRUCK_H - 1.15) * s - Math.abs(Math.sin(t * 0.005)) * s * 0.15;
-  const label = "🍦 Tap me!";
+  const label = tr.kind === "balloon" ? "🎈 Tap me!" : "🍦 Tap me!";
   ctx.font = `700 ${Math.max(10, Math.round(s * 0.3))}px Fredoka, system-ui, sans-serif`;
   const w = ctx.measureText(label).width + s * 0.4;
   const h = s * 0.5;
@@ -1611,6 +1711,12 @@ function drawKid(ctx: Ctx, k: Kid, s: number, t: number, selected: boolean) {
     ctx.beginPath();
     ctx.ellipse(g.x, g.y, s * 0.42, s * 0.18, 0, 0, TAU);
     ctx.fill();
+  }
+  if (k.balloon) {
+    const hx = p.x + k.facing * s * 0.2;
+    const hy = p.y - s * 0.5;
+    const sway = Math.sin(t * 0.003 + k.seed) * s * 0.08;
+    drawBalloon(ctx, hx, hy, hx + sway + k.facing * s * 0.1, p.y - s * 1.55, s * 0.22, k.balloon);
   }
   drawKidFigure(ctx, k.look, p.x, p.y, s, k.pose, k.facing, k.anim, t + k.seed * 100);
   if (k.special) {

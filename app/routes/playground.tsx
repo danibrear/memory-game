@@ -13,6 +13,8 @@ import {
   faHandPointer,
   faHeart,
   faIceCream,
+  faMagnifyingGlass,
+  faWandMagicSparkles,
   faLock,
   faMap,
   faMagnifyingGlassMinus,
@@ -87,7 +89,11 @@ import {
   pieceByUid,
   placePiece,
   randomLook,
+  callTruck,
   closeTruck,
+  findToys,
+  lostKid,
+  type VendorKind,
   holdTruck,
   serveKid,
   truckFans,
@@ -117,6 +123,9 @@ import {
   type Overlay,
 } from "~/games/playground/render";
 import { KidPortrait } from "~/games/playground/KidPortrait";
+import { BalloonShop } from "~/games/playground/BalloonShop";
+import { LostAndFound } from "~/games/playground/LostAndFound";
+import { pairsFor } from "~/games/playground/memory";
 import { ScoopShop, type Customer } from "~/games/playground/ScoopShop";
 import { lineLength } from "~/games/playground/scoops";
 import { activeGoals, claimGift, claimGoal, giftReady, giftValue, readyGoals } from "~/games/playground/goals";
@@ -263,10 +272,14 @@ export default function PlaygroundPals() {
   const [removeAsk, setRemoveAsk] = useState<{ rect: Rect; pieces: number; paths: number; refund: number } | null>(null);
   const [hud, setHud] = useState({ smiles: 0, kids: 0, own: 0 });
   /** The truck is parked and open for business (for the HUD button). */
-  const [truckOpen, setTruckOpen] = useState(false);
-  const [shop, setShop] = useState<Customer[] | null>(null);
+  const [truckOpen, setTruckOpen] = useState<VendorKind | null>(null);
+  const [shop, setShop] = useState<{ kind: VendorKind; line: Customer[] } | null>(null);
+  /** Name of the kid who lost their toys (for the HUD button). */
+  const [lostName, setLostName] = useState<string | null>(null);
+  const lostNameRef = useRef<string | null>(null);
+  const [lost, setLost] = useState<{ kid: Customer; pairs: number } | null>(null);
   const shopRef = useRef(false);
-  const truckOpenRef = useRef(false);
+  const truckOpenRef = useRef<VendorKind | null>(null);
   shopRef.current = shop !== null;
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -345,6 +358,10 @@ export default function PlaygroundPals() {
       park = createPark();
     }
     parkRef.current = park;
+    // Dev only: poke the park from the console, e.g. __playground.callTruck("balloon").
+    if (import.meta.env.DEV) {
+      (window as unknown as { __playground?: unknown }).__playground = { park, callTruck: (k?: VendorKind) => callTruck(park, k), loseToys: () => (park.nextLost = park.time) };
+    }
     setHud({ smiles: park.smiles, kids: park.kids.length, own: park.kids.filter((k) => k.own).length });
   }, []);
 
@@ -510,7 +527,8 @@ export default function PlaygroundPals() {
     let last = performance.now();
     let lastSmiles = park.smiles;
     let lastKids = park.kids.length;
-    truckOpenRef.current = false;
+    truckOpenRef.current = null;
+    lostNameRef.current = null;
     let hadTruck = !!park.truck;
     let glide: { x: number; y: number } | null = null;
 
@@ -530,8 +548,13 @@ export default function PlaygroundPals() {
         showToast(`⭐ Your park is now ${ev.newStars} stars! Kids earn more smiles.`);
       }
       if (ev.truckArrived) {
-        sfx.truck();
-        showToast("🍦 The ice cream truck is here! Tap it to make ice cream.");
+        if (park.truck?.kind === "balloon") {
+          sfx.cart();
+          showToast("🎈 The balloon cart is here! Tap it to make balloon bunches.");
+        } else {
+          sfx.truck();
+          showToast("🍦 The ice cream truck is here! Tap it to make ice cream.");
+        }
       }
       if (shopRef.current) holdTruck(park);
       // Here comes the truck: glide the camera so its parking spot is in view.
@@ -557,10 +580,19 @@ export default function PlaygroundPals() {
         }
         if (pointers.current.size) glide = null;
       }
-      const open = park.truck?.phase === "parked" && !park.truck.done;
+      const open = park.truck?.phase === "parked" && !park.truck.done ? park.truck.kind : null;
       if (open !== truckOpenRef.current) {
         truckOpenRef.current = open;
         setTruckOpen(open);
+      }
+      if (ev.kidLost) {
+        sfx.lost();
+        showToast(`😢 ${ev.kidLost.name} lost their toys! Tap them to help.`);
+      }
+      const lostNow = lostKid(park)?.name ?? null;
+      if (lostNow !== lostNameRef.current) {
+        lostNameRef.current = lostNow;
+        setLostName(lostNow);
       }
       if (selectedRef.current !== null && !kidById(park, selectedRef.current)) setSelectedKid(null);
       if (park.smiles !== lastSmiles || park.kids.length !== lastKids) {
@@ -598,15 +630,22 @@ export default function PlaygroundPals() {
   };
 
   // ── Tools ──
-  // ── Ice cream truck ──
+  // ── Visiting carts (ice cream truck, balloon cart) ──
   function openShop() {
     const park = parkRef.current;
     if (!park) return;
     if (park.truck?.phase !== "parked" || park.truck.done) {
       sfx.tap();
-      showToast(park.truck ? "The truck is on its way! 🍦" : "The ice cream truck comes by every few minutes. 🍦");
+      showToast(
+        park.truck
+          ? park.truck.kind === "balloon"
+            ? "The balloon cart is on its way! 🎈"
+            : "The truck is on its way! 🍦"
+          : "The ice cream truck and balloon cart take turns visiting every few minutes.",
+      );
       return;
     }
+    const kind = park.truck.kind;
     unlockAudio();
     sfx.tap();
     const fans = truckFans(park);
@@ -623,14 +662,33 @@ export default function PlaygroundPals() {
       line.push({ id: -1 - i, name: VISITOR_NAMES[Math.floor(Math.random() * VISITOR_NAMES.length)], look: randomLook() });
     }
     setSelectedKid(null);
-    setShop(line);
+    setShop({ kind, line });
   }
 
-  const onShopServe = (id: number, smiles: number) => {
+  const onShopServe = (id: number, smiles: number, balloon?: string) => {
     const park = parkRef.current;
     if (!park) return;
-    serveKid(park, id, smiles);
+    serveKid(park, id, smiles, balloon);
     refreshHud();
+  };
+
+  // ── Lost & Found ──
+  function openLost(id?: number) {
+    const park = parkRef.current;
+    if (!park) return;
+    const k = id !== undefined ? kidById(park, id) : lostKid(park);
+    if (!k || !k.lost) return;
+    unlockAudio();
+    sfx.tap();
+    setSelectedKid(null);
+    setLost({ kid: { id: k.id, name: k.name, look: k.look }, pairs: pairsFor(park.toysFound) });
+  }
+  const onToysFound = (smiles: number) => {
+    const park = parkRef.current;
+    if (!park || !lost) return;
+    findToys(park, lost.kid.id, smiles);
+    refreshHud();
+    save();
   };
 
   const onShopClose = (finished: boolean) => {
@@ -639,7 +697,11 @@ export default function PlaygroundPals() {
     if (!park) return;
     if (finished) {
       closeTruck(park);
-      showToast("🍦 Thanks for scooping! The truck will be back soon.");
+      showToast(
+        shop?.kind === "balloon"
+          ? "🎈 What a lot of balloons! The cart will be back soon."
+          : "🍦 Thanks for scooping! The truck will be back soon.",
+      );
     }
     save();
   };
@@ -1030,8 +1092,12 @@ export default function PlaygroundPals() {
           askPlot(plot.cx, plot.cy);
         } else {
           const kid = kidAtPoint(park, p.px, p.py, cell);
-          if (kid) sfx.tap();
-          setSelectedKid(kid ? kid.id : null);
+          if (kid?.lost) {
+            openLost(kid.id);
+          } else {
+            if (kid) sfx.tap();
+            setSelectedKid(kid ? kid.id : null);
+          }
         }
       }
       g.lookFrom = null;
@@ -1185,8 +1251,17 @@ export default function PlaygroundPals() {
             </KitButton>
           )}
           {truckOpen && (
-            <KitButton size="sm" icon={faIceCream} className="pg-truck-btn" onClick={openShop}>
-              <span className="pg-btn-label">Ice cream!</span>
+            <KitButton
+              size="sm"
+              icon={truckOpen === "balloon" ? faWandMagicSparkles : faIceCream}
+              className={cx("pg-truck-btn", truckOpen === "balloon" && "is-balloon")}
+              onClick={openShop}>
+              <span className="pg-btn-label">{truckOpen === "balloon" ? "Balloons!" : "Ice cream!"}</span>
+            </KitButton>
+          )}
+          {lostName && (
+            <KitButton size="sm" icon={faMagnifyingGlass} className="pg-lost-btn" onClick={() => openLost()}>
+              <span className="pg-btn-label">Help {lostName}</span>
             </KitButton>
           )}
           <KitButton size="sm" variant="neutral" icon={faFlag} className="pg-goals-btn" onClick={() => setGoalsOpen(true)}>
@@ -1426,7 +1501,28 @@ export default function PlaygroundPals() {
       </KitDialog>
 
       {/* ── Ice cream truck ── */}
-      <ScoopShop game={game} open={shop !== null} customers={shop ?? []} onServe={onShopServe} onClose={onShopClose} />
+      <ScoopShop
+        game={game}
+        open={shop?.kind === "icecream"}
+        customers={shop?.kind === "icecream" ? shop.line : []}
+        onServe={onShopServe}
+        onClose={onShopClose}
+      />
+      <BalloonShop
+        game={game}
+        open={shop?.kind === "balloon"}
+        customers={shop?.kind === "balloon" ? shop.line : []}
+        onServe={onShopServe}
+        onClose={onShopClose}
+      />
+      <LostAndFound
+        game={game}
+        open={lost !== null}
+        kid={lost?.kid ?? null}
+        pairs={lost?.pairs ?? 4}
+        onFound={onToysFound}
+        onClose={() => setLost(null)}
+      />
 
       {/* ── Goals & rating ── */}
       <KitDialog game={game} open={goalsOpen} onClose={() => setGoalsOpen(false)} icon={faFlag} title="Park goals" className="pg-goals">
