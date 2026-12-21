@@ -38,5 +38,7 @@ patches sharing the same rows or columns.
 - They are worked out from the cats, never saved, so they lift when
   a cat is picked up. The switch is in the gear dialog.
 - Hints are free, but best times only count without them.
+- Each square is its own padded tile with a dark groove round it, because a big
+  patch of one color was hard to count across.
 - Patches have a print as well as a color, for color-blind players.
 - Save key: `catnap-quilt` (settings, best times, game in progress).
