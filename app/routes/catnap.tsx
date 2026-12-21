@@ -13,7 +13,6 @@ import {
   faShuffle,
   faVolumeHigh,
   faVolumeXmark,
-  faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FormControlLabel, Switch } from "@mui/material";
 import {
@@ -81,17 +80,8 @@ export function meta({}: Route.MetaArgs) {
 
 const STORAGE_KEY = "catnap-quilt";
 
-/** What a tap puts down. */
-type Tool = "cross" | "cat";
-
-const TOOLS: Choice<Tool>[] = [
-  { value: "cross", label: "No cat", icon: faXmark, title: "Mark squares that can't have a cat" },
-  { value: "cat", label: "Cat", icon: faCat, title: "Put a cat to bed" },
-];
-const TOOL_TIPS: Record<Tool, string> = {
-  cross: "Tap or drag to X out squares.",
-  cat: "Tap a square to put a cat there.",
-};
+/** Two taps on a square within this long make a double tap. */
+const DOUBLE_TAP_MS = 400;
 
 type Phase = "START" | "DEALING" | "PLAYING" | "WON";
 
@@ -107,7 +97,6 @@ interface Saved {
   difficulty: Difficulty;
   /** Show crosses on every square a placed cat rules out. */
   autoCross: boolean;
-  tool: Tool;
   muted: boolean;
   solved: number;
   /** Fastest time in seconds without hints, by "size-difficulty". */
@@ -119,7 +108,6 @@ const DEFAULT_SAVE: Saved = {
   size: 6,
   difficulty: "easy",
   autoCross: true,
-  tool: "cross",
   muted: false,
   solved: 0,
   best: {},
@@ -201,7 +189,7 @@ export default function CatnapQuilt() {
   const [focusCell, setFocusCell] = useState(0);
   const [dealId, setDealId] = useState(0);
 
-  const { size, difficulty, autoCross, tool } = save;
+  const { size, difficulty, autoCross } = save;
   const update = (patch: Partial<Saved>) => setSave((s) => ({ ...s, ...patch }));
 
   const boardRef = useRef<HTMLDivElement>(null);
@@ -297,7 +285,11 @@ export default function CatnapQuilt() {
 
   // ── Moves ──
   const commit = (next: Mark[], before: Mark[] = board) => {
-    setHistory((h) => [...h.slice(-199), before]);
+    // If `before` is already in there, the moves made since then are replaced.
+    setHistory((h) => {
+      const at = h.lastIndexOf(before);
+      return [...(at < 0 ? h : h.slice(0, at)).slice(-199), before];
+    });
     setBoard(next);
     setHint(null);
   };
@@ -317,11 +309,12 @@ export default function CatnapQuilt() {
     return true;
   };
 
-  const setCell = (cell: number, mark: Mark) => {
+  /** `from` is the board to change; passing an older one replaces the moves since. */
+  const setCell = (cell: number, mark: Mark, from: Mark[] = board) => {
     if (phase !== "PLAYING" || !puzzle || board[cell] === mark) return;
-    const next = [...board];
+    const next = [...from];
     next[cell] = mark;
-    commit(next);
+    commit(next, from);
     if (mark === CAT) {
       if (finishIfSolved(next)) return;
       if (cats.some((c) => clashes(puzzle, c, cell))) sfx.grumpy();
@@ -330,15 +323,25 @@ export default function CatnapQuilt() {
     else sfx.unpick();
   };
 
+  const lastTap = useRef<{ cell: number; time: number; before: Mark[] } | null>(null);
+
   /**
-   * Puts down the chosen mark, or takes it back if it's already there. Tapping
-   * a cat always picks it up, so an X can never wipe one out by surprise.
+   * One tap toggles an X (or picks up a cat); a double tap puts a cat to bed.
+   * The X appears right away rather than waiting to see if a second tap comes,
+   * then the double tap swaps it for the cat as a single undo step.
    */
-  const tap = (cell: number, using: Tool = tool) => {
+  const tap = (cell: number) => {
     unlockAudio();
-    if (board[cell] === CAT) setCell(cell, EMPTY);
-    else if (using === "cat") setCell(cell, CAT);
-    else if (board[cell] === CROSS) setCell(cell, EMPTY);
+    const first = lastTap.current;
+    const now = performance.now();
+    if (first && first.cell === cell && now - first.time < DOUBLE_TAP_MS) {
+      lastTap.current = null;
+      // Double-tapping a cat just picks it up.
+      if (first.before[cell] !== CAT) setCell(cell, CAT, first.before);
+      return;
+    }
+    lastTap.current = { cell, time: now, before: board };
+    if (board[cell] !== EMPTY) setCell(cell, EMPTY);
     else if (!ruledOut.has(cell)) setCell(cell, CROSS);
   };
 
@@ -403,7 +406,7 @@ export default function CatnapQuilt() {
       id: e.pointerId,
       start: cell,
       last: cell,
-      paint: tool === "cat" || board[cell] === CAT ? null : board[cell] === CROSS ? EMPTY : CROSS,
+      paint: board[cell] === CAT ? null : board[cell] === CROSS ? EMPTY : CROSS,
       before: board,
       now: board,
     };
@@ -644,11 +647,12 @@ export default function CatnapQuilt() {
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
             onContextMenu={(e) => {
-              // Right-click is a shortcut for the other mark.
+              // Right-click is a shortcut for a cat.
               e.preventDefault();
               const cell = (e.target as HTMLElement).closest<HTMLElement>("[data-cell]");
               if (cell && !drag.current && e.button === 2) {
-                tap(Number(cell.dataset.cell), tool === "cat" ? "cross" : "cat");
+                const at = Number(cell.dataset.cell);
+                setCell(at, board[at] === CAT ? EMPTY : CAT);
               }
             }}
             onKeyDown={onKeyDown}>
@@ -740,17 +744,11 @@ export default function CatnapQuilt() {
                   </div>
                 </>
               ) : (
-                <>
-                  <ChoiceGroup
-                    label="What a tap does"
-                    options={TOOLS}
-                    value={tool}
-                    onChange={(t) => update({ tool: t })}
-                  />
-                  <p className={grumpy.size ? undefined : "cq-tip"}>
-                    {grumpy.size ? "Uh-oh, those cats can't share. Move one." : TOOL_TIPS[tool]}
-                  </p>
-                </>
+                <p className={grumpy.size ? undefined : "cq-tip"}>
+                  {grumpy.size
+                    ? "Uh-oh, those cats can't share. Tap one to pick it up."
+                    : "Tap for an X, double-tap for a cat. Drag to X out a few."}
+                </p>
               )}
             </div>
             <div className="cq-tools">

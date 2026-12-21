@@ -228,11 +228,6 @@
   margin: 0;
   text-wrap: balance;
 }
-.cq-note .dg-seg-btn {
-  min-width: 112px;
-  min-height: 44px;
-  justify-content: center;
-}
 .cq-tip {
   color: var(--dg-muted);
 }
