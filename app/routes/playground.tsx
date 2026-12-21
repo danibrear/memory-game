@@ -314,6 +314,9 @@ export default function PlaygroundPals() {
   shopRef.current = shop !== null || puzzle !== null || tag !== null;
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** The kid as the creator opened, to tell whether anything changed. */
+  const draftStart = useRef("");
+  const [askDiscard, setAskDiscard] = useState(false);
   const [unlockAsk, setUnlockAsk] = useState<PieceId | null>(null);
   const [away, setAway] = useState<{ smiles: number; hours: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -1374,11 +1377,18 @@ export default function PlaygroundPals() {
     unlockAudio();
     const park = parkRef.current;
     const k = id !== null && park ? kidById(park, id) : null;
-    setDraft(
-      k
-        ? { id: k.id, name: k.name, look: { ...k.look }, favorite: k.favorite }
-        : { id: null, name: "", look: randomLook(), favorite: null },
-    );
+    const next: Draft = k
+      ? { id: k.id, name: k.name, look: { ...k.look }, favorite: k.favorite }
+      : { id: null, name: "", look: randomLook(), favorite: null };
+    draftStart.current = JSON.stringify(next);
+    setAskDiscard(false);
+    setDraft(next);
+  };
+
+  /** Close the creator, but ask first if that would throw away changes. */
+  const closeCreator = () => {
+    if (draft && JSON.stringify(draft) !== draftStart.current) setAskDiscard(true);
+    else setDraft(null);
   };
 
   const saveDraft = () => {
@@ -1668,7 +1678,8 @@ export default function PlaygroundPals() {
       <KitDialog
         game={game}
         open={draft !== null}
-        onClose={() => setDraft(null)}
+        onClose={closeCreator}
+        keepOpenOnOutsideClick
         icon={faUserPlus}
         title={draft?.id != null ? `Edit ${draft.name || "kid"}` : "Add a kid"}
         className="pg-creator">
@@ -1731,7 +1742,31 @@ export default function PlaygroundPals() {
             </div>
           </div>
         )}
+        {askDiscard ? (
+          <div className="pg-creator-discard" role="alert" ref={(el) => el?.scrollIntoView({ block: "nearest", behavior: "smooth" })}>
+            <p>
+              Throw away {draft?.id != null ? "your changes" : draft?.name.trim() ? `${draft.name.trim()}` : "this kid"}?
+            </p>
+            <div className="dg-row">
+              <KitButton variant="neutral" icon={faPen} onClick={() => setAskDiscard(false)}>
+                Keep making
+              </KitButton>
+              <KitButton
+                variant="danger"
+                icon={faXmark}
+                onClick={() => {
+                  setAskDiscard(false);
+                  setDraft(null);
+                }}>
+                Throw away
+              </KitButton>
+            </div>
+          </div>
+        ) : (
         <div className="dg-row pg-creator-actions">
+          <KitButton variant="neutral" icon={faXmark} onClick={closeCreator}>
+            Cancel
+          </KitButton>
           {draft?.id != null && (
             <KitButton variant="danger" icon={faDoorOpen} onClick={() => sayGoodbye(draft.id!)}>
               Say goodbye
@@ -1741,6 +1776,7 @@ export default function PlaygroundPals() {
             {draft?.id != null ? "Save" : "Add to playground"}
           </KitButton>
         </div>
+        )}
       </KitDialog>
 
       {/* ── Unlock ── */}

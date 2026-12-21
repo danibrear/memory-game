@@ -507,6 +507,7 @@ export function KitDialog({
   icon,
   title,
   className,
+  keepOpenOnOutsideClick = false,
   children,
 }: {
   game: Game;
@@ -516,12 +517,20 @@ export function KitDialog({
   title: ReactNode;
   /** Extra class for the dialog surface, e.g. to make a roomier menu. */
   className?: string;
+  /**
+   * Ignore taps on the dimmed area around the dialog, for dialogs where a stray
+   * tap would throw away work. Escape still calls onClose.
+   */
+  keepOpenOnOutsideClick?: boolean;
   children: ReactNode;
 }) {
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={(_e, reason) => {
+        if (keepOpenOnOutsideClick && reason === "backdropClick") return;
+        onClose();
+      }}
       slotProps={{
         paper: { className: cx("dg-vars dg-dialog", className), style: gameVars(game) },
       }}>

@@ -269,7 +269,7 @@ export function TagGame({
   };
 
   return (
-    <KitDialog game={game} open={open} onClose={close} icon={faPersonRunning} title="Tag!" className="pg-shop is-tag">
+    <KitDialog game={game} open={open} onClose={close} icon={faPersonRunning} title="Tag!" className="pg-shop is-tag" keepOpenOnOutsideClick>
       {done !== null ? (
         <div className="pg-shop-done">
           <p className="pg-dialog-text">

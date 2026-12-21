@@ -273,7 +273,7 @@ export function ScoopShop({
   };
 
   return (
-    <KitDialog game={game} open={open} onClose={close} icon={faIceCream} title="Scoop Shop" className="pg-shop">
+    <KitDialog game={game} open={open} onClose={close} icon={faIceCream} title="Scoop Shop" className="pg-shop" keepOpenOnOutsideClick>
       {phase === "done" ? (
         <div className="pg-shop-done">
           <ConeArt cone={{ scoops: ["strawberry", "vanilla", "mint"], topping: "cherry" }} size={150} label="A big celebration cone" />

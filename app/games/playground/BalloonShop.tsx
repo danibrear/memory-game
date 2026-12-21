@@ -192,7 +192,7 @@ export function BalloonShop({
   };
 
   return (
-    <KitDialog game={game} open={open} onClose={close} icon={faWandMagicSparkles} title="Balloon Bunch" className="pg-shop is-balloon">
+    <KitDialog game={game} open={open} onClose={close} icon={faWandMagicSparkles} title="Balloon Bunch" className="pg-shop is-balloon" keepOpenOnOutsideClick>
       {phase === "done" ? (
         <div className="pg-shop-done">
           <BunchArt

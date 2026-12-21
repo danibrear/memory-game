@@ -170,7 +170,7 @@ export function PicturePuzzle({
   };
 
   return (
-    <KitDialog game={game} open={open} onClose={close} icon={faPuzzlePiece} title="Picture Puzzle" className="pg-shop is-puzzle">
+    <KitDialog game={game} open={open} onClose={close} icon={faPuzzlePiece} title="Picture Puzzle" className="pg-shop is-puzzle" keepOpenOnOutsideClick>
       {done !== null ? (
         <div className="pg-shop-done">
           <div className="pg-postcard" style={{ width: boardW, height: boardH, backgroundImage: image ? `url(${image})` : undefined }} />
