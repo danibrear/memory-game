@@ -102,6 +102,8 @@ import {
   findToys,
   finishPuzzle,
   finishTag,
+  groupSize,
+  MERGED_NAMES,
   lostKid,
   type VendorKind,
   holdTruck,
@@ -391,7 +393,12 @@ export default function PlaygroundPals() {
     parkRef.current = park;
     // Dev only: poke the park from the console, e.g. __playground.callTruck("balloon").
     if (import.meta.env.DEV) {
-      (window as unknown as { __playground?: unknown }).__playground = { park, callTruck: (k?: VendorKind) => callTruck(park, k), loseToys: () => (park.nextLost = park.time) };
+      (window as unknown as { __playground?: unknown }).__playground = {
+        park,
+        callTruck: (k?: VendorKind) => callTruck(park, k),
+        loseToys: () => (park.nextLost = park.time),
+        build: (type: PieceId, x: number, y: number) => placePiece(park, type, x, y, true),
+      };
     }
     setHud({ smiles: park.smiles, kids: park.kids.length, own: park.kids.filter((k) => k.own).length });
   }, []);
@@ -938,6 +945,15 @@ export default function PlaygroundPals() {
       return false;
     }
     sfx.place();
+    // Flowers, bushes and ponds that touch grow into one bigger thing.
+    const merged = MERGED_NAMES[type];
+    const joined = merged ? groupSize(park, ok.uid) : 1;
+    if (merged && joined >= 2) {
+      sfx.hello();
+      showToast(
+        joined === 2 ? `✨ They grew together into a ${merged}!` : `✨ Your ${merged} grew even bigger! (${joined} joined up)`,
+      );
+    }
     refreshHud();
     save();
     return true;

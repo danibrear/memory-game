@@ -495,3 +495,32 @@ describe("safe building", () => {
     expect(park.totalPlays).toBeGreaterThan(0);
   });
 });
+
+describe("growing together", () => {
+  it("joins flowers, bushes and ponds that share an edge, and only the same kind", async () => {
+    const { decorGroups, groupSize, funRating, placePiece, removePiece } = await import("./engine");
+    const park = emptyPark();
+    park.smiles = 10_000;
+    park.unlocked.push("flowers", "bush", "pond");
+    const ox = 18;
+    const oy = 18;
+    const before = funRating(park);
+    const f1 = placePiece(park, "flowers", ox, oy)!;
+    expect(groupSize(park, f1.uid)).toBe(1);
+    const f2 = placePiece(park, "flowers", ox + 1, oy)!;
+    placePiece(park, "flowers", ox + 2, oy + 1); // only touches diagonally: not joined
+    expect(groupSize(park, f1.uid)).toBe(2);
+    expect(groupSize(park, f2.uid)).toBe(2);
+    const b = placePiece(park, "bush", ox, oy + 1)!; // touches flowers, but it's a different kind
+    expect(groupSize(park, b.uid)).toBe(1);
+    const p1 = placePiece(park, "pond", ox + 4, oy)!;
+    const p2 = placePiece(park, "pond", ox + 6, oy + 1)!; // shares part of an edge
+    expect(groupSize(park, p1.uid)).toBe(2);
+    expect(decorGroups(park).groups.map((g) => g.type).sort()).toEqual(["flowers", "pond"]);
+    // Joined decorations are worth a bit more than loose ones.
+    const loose = 4 * 0.5 + 2 * 2;
+    expect(funRating(park) - before).toBeGreaterThan(loose);
+    removePiece(park, p2.uid);
+    expect(groupSize(park, p1.uid)).toBe(1);
+  });
+});

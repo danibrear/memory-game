@@ -629,8 +629,87 @@ export function restoreLayout(park: Park, l: Layout) {
   afterBuild(park);
 }
 
+// ─── Growing together ─────────────────────────────────────────────────────────
+// Flowers, bushes and duck ponds that touch side by side join up into one
+// bigger thing: a flower garden, a hedge, or a big duck pond.
+
+export const MERGE_TYPES: readonly PieceId[] = ["flowers", "bush", "pond"];
+const MERGES = new Set<PieceId>(MERGE_TYPES);
+
+/** What a joined-up group is called. */
+export const MERGED_NAMES: Partial<Record<PieceId, string>> = {
+  flowers: "Flower Garden",
+  bush: "Hedge",
+  pond: "Big Duck Pond",
+};
+
+/** Extra fun for each piece in a group of two or more (a share of its own fun). */
+export const MERGE_BONUS = 0.5;
+
+export interface DecorGroup {
+  type: PieceId;
+  uids: number[];
+  /** Every tile the group covers, as "x,y". */
+  tiles: Set<string>;
+}
+
+export interface DecorGroups {
+  groups: DecorGroup[];
+  /** Group for each merged piece (only groups of two or more). */
+  byUid: Map<number, DecorGroup>;
+}
+
+const groupCache = new WeakMap<Park, { version: number; count: number; groups: DecorGroups }>();
+
+/** Joined-up groups of flowers, bushes and ponds (pieces that share an edge). */
+export function decorGroups(park: Park): DecorGroups {
+  const hit = groupCache.get(park);
+  if (hit && hit.version === park.version && hit.count === park.pieces.length) return hit.groups;
+  const owner = new Map<string, Piece>();
+  for (const p of park.pieces) {
+    if (!MERGES.has(p.type)) continue;
+    const d = PIECES[p.type];
+    for (let y = p.y; y < p.y + d.h; y++) for (let x = p.x; x < p.x + d.w; x++) owner.set(`${x},${y}`, p);
+  }
+  const seen = new Set<number>();
+  const result: DecorGroups = { groups: [], byUid: new Map() };
+  for (const start of park.pieces) {
+    if (!MERGES.has(start.type) || seen.has(start.uid)) continue;
+    const group: DecorGroup = { type: start.type, uids: [], tiles: new Set() };
+    const stack = [start];
+    seen.add(start.uid);
+    while (stack.length) {
+      const p = stack.pop()!;
+      group.uids.push(p.uid);
+      const d = PIECES[p.type];
+      for (let y = p.y; y < p.y + d.h; y++)
+        for (let x = p.x; x < p.x + d.w; x++) {
+          group.tiles.add(`${x},${y}`);
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const n = owner.get(`${x + dx},${y + dy}`);
+            if (n && n.type === p.type && !seen.has(n.uid)) {
+              seen.add(n.uid);
+              stack.push(n);
+            }
+          }
+        }
+    }
+    if (group.uids.length < 2) continue;
+    result.groups.push(group);
+    for (const uid of group.uids) result.byUid.set(uid, group);
+  }
+  groupCache.set(park, { version: park.version, count: park.pieces.length, groups: result });
+  return result;
+}
+
+/** How many pieces are joined with this one (1 when it stands alone). */
+export const groupSize = (park: Park, uid: number) => decorGroups(park).byUid.get(uid)?.uids.length ?? 1;
+
 export function funRating(park: Park) {
-  return park.pieces.reduce((sum, p) => sum + PIECES[p.type].fun, 0);
+  const base = park.pieces.reduce((sum, p) => sum + PIECES[p.type].fun, 0);
+  let bonus = 0;
+  for (const g of decorGroups(park).groups) bonus += g.uids.length * PIECES[g.type].fun * MERGE_BONUS;
+  return base + bonus;
 }
 
 /** Fun + variety + beauty. Drives the star rating. */

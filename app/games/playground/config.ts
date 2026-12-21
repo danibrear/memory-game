@@ -160,8 +160,8 @@ const TABLE: Record<PieceId, Row> = {
   seesaw:     row("Seesaw",         "Better with a buddy.",       "play",  3, 1, 2, 2, 6500, 4,   -0.06, 2, 0,   15, "#a855f7"),
   bench:      row("Bench",          "A comfy spot to rest.",      "rest",  2, 1, 2, 1, 6000, 0,    0.5,  0, 0,    8, "#b45309"),
   spring:     row("Bouncy Duck",    "Boing boing boing!",         "play",  1, 1, 1, 1, 4500, 3,   -0.04, 1, 40,  10, "#facc15"),
-  flowers:    row("Flowers",        "A pop of color.",            "decor", 1, 1, 0, 0, 0,    0.5,  0,    0, 20,   3, "#ec4899"),
-  bush:       row("Bush",           "Round and leafy.",           "decor", 1, 1, 0, 0, 0,    0.5,  0,    0, 25,   3, "#15803d"),
+  flowers:    row("Flowers",        "Plant them side by side to grow a garden!", "decor", 1, 1, 0, 0, 0,    0.5,  0,    0, 20,   3, "#ec4899"),
+  bush:       row("Bush",           "Line them up to grow a hedge!", "decor", 1, 1, 0, 0, 0,    0.5,  0,    0, 25,   3, "#15803d"),
   tree:       row("Tree",           "Shade and apples.",          "decor", 1, 1, 0, 0, 0,    0.5,  0,    0, 60,   6, "#16a34a"),
   hopscotch:  row("Hopscotch",      "Hop, skip, jump!",           "play",  1, 3, 1, 1, 4000, 3,   -0.04, 1, 70,   8, "#f43f5e"),
   fountain:   row("Water Fountain", "A cool drink.",              "rest",  1, 1, 1, 1, 2800, 0.5,  0.3,  0, 90,  12, "#06b6d4"),
@@ -174,7 +174,7 @@ const TABLE: Record<PieceId, Row> = {
   trampoline: row("Trampoline",     "Super high bounces!",        "play",  2, 2, 2, 1, 6000, 6,   -0.1,  3, 320, 35, "#0ea5e9"),
   merry:      row("Merry-Go-Round", "Spin, spin, dizzy!",         "play",  2, 2, 4, 1, 7000, 6,   -0.1,  2, 400, 40, "#ef4444"),
   playhouse:  row("Playhouse",      "A tiny house to play in.",   "play",  2, 2, 3, 1, 8000, 6,   -0.03, 3, 500, 45, "#fb923c"),
-  pond:       row("Duck Pond",      "Quack quack!",               "decor", 2, 2, 0, 0, 0,    2,    0,    0, 600, 30, "#38bdf8"),
+  pond:       row("Duck Pond",      "Quack quack! Put two together for a big pond.", "decor", 2, 2, 0, 0, 0,    2,    0,    0, 600, 30, "#38bdf8"),
 };
 
 export const PIECES = Object.fromEntries(

@@ -21,11 +21,13 @@ import { CHUNK, COLS, DAY_MS, GATE_TILES, PIECES, ROWS, SPARKLE_MS, TRUCK_W, typ
 import {
   buyablePlots,
   canPlace,
+  decorGroups,
   inBounds,
   kidById,
   nextLandPrice,
   owns,
   ownedBounds,
+  type DecorGroup,
   type Kid,
   type Park,
   type Piece,
@@ -1484,8 +1486,238 @@ function drawPond(ctx: Ctx, o: P3, s: number, t: number) {
   }
 }
 
+// ─── Joined-up flowers, hedges and ponds ─────────────────────────────────────
+
+type Links = { n: boolean; e: boolean; s: boolean; w: boolean };
+const linksAt = (tiles: Set<string>, x: number, y: number): Links => ({
+  n: tiles.has(`${x},${y - 1}`),
+  e: tiles.has(`${x + 1},${y}`),
+  s: tiles.has(`${x},${y + 1}`),
+  w: tiles.has(`${x - 1},${y}`),
+});
+
+/**
+ * Add the outline of a set of tiles to the path as one blob: each tile is a
+ * rounded rectangle pulled in by `inset` on its open sides and running flush
+ * into its neighbors, with round corners only on the outside.
+ */
+function tileUnion(ctx: Ctx, tiles: Set<string>, s: number, inset: number, r: number) {
+  ctx.beginPath();
+  for (const key of tiles) {
+    const [x, y] = key.split(",").map(Number);
+    const l = linksAt(tiles, x, y);
+    const x0 = x + (l.w ? 0 : inset);
+    const x1 = x + 1 - (l.e ? 0 : inset);
+    const y0 = y + (l.n ? 0 : inset);
+    const y1 = y + 1 - (l.s ? 0 : inset);
+    const k = (a: boolean, b: boolean) => (a || b ? 0 : r * s);
+    // Overlap a hair into neighbors so there are no seams between tiles.
+    const ox = (l.e ? 0.5 : 0) + (l.w ? 0.5 : 0);
+    const oy = (l.s ? 0.5 : 0) + (l.n ? 0.5 : 0);
+    ctx.roundRect(
+      x0 * s - (l.w ? 0.5 : 0),
+      (y0 + TOP) * s - (l.n ? 0.5 : 0),
+      (x1 - x0) * s + ox,
+      (y1 - y0) * s + oy,
+      [k(l.n, l.w), k(l.n, l.e), k(l.s, l.e), k(l.s, l.w)],
+    );
+  }
+}
+
+/** The flat parts of joined groups (garden beds, pond water), drawn on the ground. */
+function drawMergedGround(ctx: Ctx, park: Park, s: number, t: number) {
+  const lw = Math.max(1.25, s * 0.042 * 0.6) / s;
+  for (const g of decorGroups(park).groups) {
+    if (g.type === "flowers") {
+      tileUnion(ctx, g.tiles, s, 0.04 - lw, 0.3);
+      ctx.fillStyle = INK;
+      ctx.fill();
+      tileUnion(ctx, g.tiles, s, 0.04, 0.28);
+      ctx.fillStyle = "#e7d3b0";
+      ctx.fill();
+      tileUnion(ctx, g.tiles, s, 0.13, 0.22);
+      ctx.fillStyle = "#4ade80";
+      ctx.fill();
+    } else if (g.type === "pond") {
+      tileUnion(ctx, g.tiles, s, 0.06 - lw, 0.5);
+      ctx.fillStyle = INK;
+      ctx.fill();
+      tileUnion(ctx, g.tiles, s, 0.06, 0.48);
+      ctx.fillStyle = "#a8a29e";
+      ctx.fill();
+      tileUnion(ctx, g.tiles, s, 0.18, 0.4);
+      ctx.fillStyle = PIECES.pond.color;
+      ctx.fill();
+      // Gentle ripples drifting across the water.
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = Math.max(1, s * 0.03);
+      for (const key of g.tiles) {
+        const [x, y] = key.split(",").map(Number);
+        if ((x * 7 + y * 3) % 3) continue;
+        const c = toScreen(x + 0.5, y + 0.5, 0, s);
+        const d = Math.sin(t / 1400 + x + y) * s * 0.05;
+        ctx.beginPath();
+        ctx.ellipse(c.x + d, c.y, s * 0.28, s * 0.1, 0, 0.2, 2.6);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+function blossom(ctx: Ctx, x: number, y: number, r: number, c: string) {
+  for (let p = 0; p < 5; p++) {
+    const a = (p * TAU) / 5;
+    circle(ctx, x + Math.cos(a) * r * 1.2, y + Math.sin(a) * r * 1.2, r, c);
+  }
+  circle(ctx, x, y, r * 0.7, "#facc15");
+}
+
+/** One tile of a flower garden: lots of blooms, and some taller ones in bigger gardens. */
+function drawGardenTile(ctx: Ctx, o: P3, s: number, g: DecorGroup) {
+  const rng = mulberry32(o.x * 13 + o.y * 7);
+  const cols = ["#ec4899", "#f97316", "#facc15", "#a855f7", "#ffffff", "#ef4444"];
+  for (let i = 0; i < 8; i++) {
+    const p = toScreen(o.x + 0.18 + rng() * 0.64, o.y + 0.2 + rng() * 0.62, 0, s);
+    blossom(ctx, p.x, p.y, s * 0.05, cols[Math.floor(rng() * cols.length)]);
+  }
+  // Tall tulips, and a sunflower in gardens of four or more.
+  const tall = g.uids.length >= 4 && rng() < 0.5 ? "sun" : rng() < 0.7 ? "tulip" : null;
+  if (!tall) return;
+  const b = toScreen(o.x + 0.3 + rng() * 0.4, o.y + 0.65, 0, s);
+  const h = tall === "sun" ? 0.75 : 0.45;
+  ctx.strokeStyle = "#15803d";
+  ctx.lineWidth = Math.max(1.5, s * 0.04);
+  ctx.beginPath();
+  ctx.moveTo(b.x, b.y);
+  ctx.lineTo(b.x, b.y - h * s);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(b.x + s * 0.07, b.y - h * s * 0.4, s * 0.08, s * 0.035, -0.5, 0, TAU);
+  ctx.fillStyle = "#22c55e";
+  ctx.fill();
+  if (tall === "sun") {
+    for (let p = 0; p < 10; p++) {
+      const a = (p * TAU) / 10;
+      ctx.beginPath();
+      ctx.ellipse(b.x + Math.cos(a) * s * 0.11, b.y - h * s + Math.sin(a) * s * 0.11, s * 0.07, s * 0.035, a, 0, TAU);
+      ctx.fillStyle = "#facc15";
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(b.x, b.y - h * s, s * 0.08, 0, TAU);
+    ctx.fillStyle = "#92400e";
+    ctx.fill();
+    ink(ctx, s, 0.4);
+  } else {
+    const c = cols[Math.floor(rng() * 4)];
+    ctx.beginPath();
+    ctx.moveTo(b.x - s * 0.08, b.y - h * s - s * 0.1);
+    ctx.lineTo(b.x - s * 0.04, b.y - h * s - s * 0.02);
+    ctx.lineTo(b.x, b.y - h * s - s * 0.12);
+    ctx.lineTo(b.x + s * 0.04, b.y - h * s - s * 0.02);
+    ctx.lineTo(b.x + s * 0.08, b.y - h * s - s * 0.1);
+    ctx.quadraticCurveTo(b.x + s * 0.09, b.y - h * s + s * 0.06, b.x, b.y - h * s + s * 0.05);
+    ctx.quadraticCurveTo(b.x - s * 0.09, b.y - h * s + s * 0.06, b.x - s * 0.08, b.y - h * s - s * 0.1);
+    ctx.fillStyle = c;
+    ctx.fill();
+    ink(ctx, s, 0.4);
+  }
+}
+
+/**
+ * A hedge: bushes that touch grow into one leafy blob. Each row of touching
+ * bushes is drawn once, by its left-most bush, with one outline around the
+ * whole row so it reads as a single hedge. Rows reach back into the row
+ * behind them, so a block of bushes becomes one big hedge.
+ */
+function drawHedgeTile(ctx: Ctx, o: P3, s: number, g: DecorGroup) {
+  if (g.tiles.has(`${o.x - 1},${o.y}`)) return; // drawn with the row's first bush
+  let end = o.x;
+  while (g.tiles.has(`${end + 1},${o.y}`)) end++;
+  const n = end - o.x + 1;
+  groundShadow(ctx, o, n / 2, 0.62, n - 0.05, 0.42, s);
+  const b = toScreen(o.x, o.y + 0.62, 0, s);
+  const puffs: [number, number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    if (g.tiles.has(`${o.x + i},${o.y - 1}`)) puffs.push([i + 0.3, -0.85, 0.3], [i + 0.7, -0.85, 0.3]);
+    puffs.push([i + 0.27, -0.27, 0.29], [i + 0.73, -0.27, 0.29], [i + 0.5, -0.5, 0.33]);
+    if (i < n - 1) puffs.push([i + 1, -0.3, 0.29], [i + 1, -0.56, 0.3]);
+  }
+  const lw = Math.max(1.25, s * 0.042 * 0.6);
+  ctx.beginPath();
+  for (const [dx, dy, r] of puffs) {
+    ctx.moveTo(b.x + dx * s + r * s + lw, b.y + dy * s);
+    ctx.arc(b.x + dx * s, b.y + dy * s, r * s + lw, 0, TAU);
+  }
+  ctx.fillStyle = INK;
+  ctx.fill();
+  ctx.beginPath();
+  for (const [dx, dy, r] of puffs) {
+    ctx.moveTo(b.x + dx * s + r * s, b.y + dy * s);
+    ctx.arc(b.x + dx * s, b.y + dy * s, r * s, 0, TAU);
+  }
+  ctx.fillStyle = PIECES.bush.color;
+  ctx.fill();
+  // Soft leafy highlights, berries and the odd flower.
+  const rng = mulberry32(o.x * 31 + o.y * 17);
+  for (let i = 0; i < n; i++) {
+    circle(ctx, b.x + (i + 0.35 + rng() * 0.3) * s, b.y - (0.55 + rng() * 0.1) * s, s * 0.09, "#22c55e");
+    circle(ctx, b.x + (i + 0.15 + rng() * 0.3) * s, b.y - (0.3 + rng() * 0.1) * s, s * 0.06, "#22c55e");
+    if (rng() < 0.6) circle(ctx, b.x + (i + 0.2 + rng() * 0.6) * s, b.y - (0.12 + rng() * 0.2) * s, s * 0.05, "#ef4444");
+    if (rng() < 0.35) blossom(ctx, b.x + (i + 0.2 + rng() * 0.6) * s, b.y - (0.25 + rng() * 0.3) * s, s * 0.035, "#f9a8d4");
+  }
+}
+
+/** A pond that's part of a big pond: just its duck (with a duckling), lily pad and reeds. */
+function drawBigPondLife(ctx: Ctx, o: P3, s: number, t: number, g: DecorGroup) {
+  const c = toScreen(o.x + 1, o.y + 1, 0, s);
+  ctx.beginPath();
+  ctx.arc(c.x + s * 0.4, c.y + s * 0.28, s * 0.14, 0.4, TAU - 0.2);
+  ctx.lineTo(c.x + s * 0.4, c.y + s * 0.28);
+  ctx.fillStyle = "#4ade80";
+  ctx.fill();
+  const a = t / 2600 + o.x;
+  const duck = (ang: number, k: number) => {
+    const d = { x: c.x + Math.cos(ang) * s * 0.5, y: c.y + Math.sin(ang) * s * 0.36 };
+    const face = Math.cos(ang + Math.PI / 2) > 0 ? 1 : -1;
+    ctx.beginPath();
+    ctx.ellipse(d.x, d.y, s * 0.16 * k, s * 0.1 * k, 0, 0, TAU);
+    ctx.fillStyle = "#fde047";
+    ctx.fill();
+    ink(ctx, s, 0.45);
+    ctx.beginPath();
+    ctx.arc(d.x + face * s * 0.1 * k, d.y - s * 0.12 * k, s * 0.08 * k, 0, TAU);
+    ctx.fill();
+    ink(ctx, s, 0.45);
+    ctx.beginPath();
+    ctx.ellipse(d.x + face * s * 0.19 * k, d.y - s * 0.11 * k, s * 0.05 * k, s * 0.025 * k, 0, 0, TAU);
+    ctx.fillStyle = "#fb923c";
+    ctx.fill();
+    circle(ctx, d.x + face * s * 0.12 * k, d.y - s * 0.14 * k, s * 0.015 + 0.5, INK);
+  };
+  duck(a, 1);
+  duck(a - 0.55, 0.6);
+  // Reeds only along the outside edge of the big pond.
+  if (!g.tiles.has(`${o.x - 1},${o.y}`)) {
+    ctx.strokeStyle = "#15803d";
+    ctx.lineWidth = Math.max(1.5, s * 0.04);
+    for (const dx of [-0.75, -0.65, -0.55]) {
+      ctx.beginPath();
+      ctx.moveTo(c.x + dx * s, c.y - s * 0.3);
+      ctx.lineTo(c.x + dx * s - s * 0.04, c.y - s * 0.75);
+      ctx.stroke();
+    }
+  }
+}
+
 export function drawPiece(ctx: Ctx, type: PieceId, x: number, y: number, s: number, park: Park | null, piece: Piece | null, t = 0) {
   const o = { x, y, z: 0 };
+  const group = park && piece ? decorGroups(park).byUid.get(piece.uid) : undefined;
+  if (group) {
+    if (type === "flowers") return drawGardenTile(ctx, o, s, group);
+    if (type === "bush") return drawHedgeTile(ctx, o, s, group);
+    if (type === "pond") return drawBigPondLife(ctx, o, s, t, group);
+  }
   switch (type) {
     case "slide":
       return drawSlide(ctx, o, s);
@@ -1852,6 +2084,7 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
     x + w >= c.x0 && x <= c.x1 && y + h >= c.y0 && y - 3 <= c.y1;
 
   drawGround(ctx, park, s, c, o.showPlots);
+  drawMergedGround(ctx, park, s, t);
 
   // Tool overlays on the ground.
   const ov = o.overlay;
