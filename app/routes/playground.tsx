@@ -12,6 +12,7 @@ import {
   faGift,
   faHandPointer,
   faHeart,
+  faIceCream,
   faLock,
   faMap,
   faMagnifyingGlassMinus,
@@ -53,6 +54,9 @@ import {
   ROWS,
   SHIRT_COLORS,
   SKIN_TONES,
+  TRUCK_PARK_X,
+  TRUCK_W,
+  VISITOR_NAMES,
   type HairStyle,
   type KidLook,
   type PieceId,
@@ -83,6 +87,10 @@ import {
   pieceByUid,
   placePiece,
   randomLook,
+  closeTruck,
+  holdTruck,
+  serveKid,
+  truckFans,
   rectOf,
   removeInRect,
   removePiece,
@@ -96,18 +104,21 @@ import {
   type SavedPark,
 } from "~/games/playground/engine";
 import {
-  drawKidPortrait,
   drawPieceIcon,
   drawScene,
   kidAtPoint,
   plotAtPoint,
   sparkleAtPoint,
+  truckAtPoint,
   TOP,
   toTile,
   VIEW_H,
   VIEW_W,
   type Overlay,
 } from "~/games/playground/render";
+import { KidPortrait } from "~/games/playground/KidPortrait";
+import { ScoopShop, type Customer } from "~/games/playground/ScoopShop";
+import { lineLength } from "~/games/playground/scoops";
 import { activeGoals, claimGift, claimGoal, giftReady, giftValue, readyGoals } from "~/games/playground/goals";
 import { getStoredData, setStoredData } from "~/storage";
 import playgroundStyles from "~/styles/playground.css?url";
@@ -183,26 +194,6 @@ function PieceIcon({ type, size = 56 }: { type: PieceId; size?: number }) {
   return <canvas ref={ref} style={{ width: size, height: size }} aria-hidden />;
 }
 
-function KidPortrait({ look, size = 120 }: { look: KidLook; size?: number }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = ref.current;
-    if (!c) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    c.width = size * dpr;
-    c.height = size * dpr;
-    const ctx = c.getContext("2d")!;
-    let raf = 0;
-    const tick = (t: number) => {
-      drawKidPortrait(ctx, look, size, dpr, t);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [look, size]);
-  return <canvas ref={ref} style={{ width: size, height: size }} aria-hidden />;
-}
-
 function Swatches({
   label,
   colors,
@@ -271,6 +262,12 @@ export default function PlaygroundPals() {
   const trayRef = useRef<HTMLDivElement>(null);
   const [removeAsk, setRemoveAsk] = useState<{ rect: Rect; pieces: number; paths: number; refund: number } | null>(null);
   const [hud, setHud] = useState({ smiles: 0, kids: 0, own: 0 });
+  /** The truck is parked and open for business (for the HUD button). */
+  const [truckOpen, setTruckOpen] = useState(false);
+  const [shop, setShop] = useState<Customer[] | null>(null);
+  const shopRef = useRef(false);
+  const truckOpenRef = useRef(false);
+  shopRef.current = shop !== null;
   const [selectedKid, setSelectedKid] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [unlockAsk, setUnlockAsk] = useState<PieceId | null>(null);
@@ -513,6 +510,9 @@ export default function PlaygroundPals() {
     let last = performance.now();
     let lastSmiles = park.smiles;
     let lastKids = park.kids.length;
+    truckOpenRef.current = false;
+    let hadTruck = !!park.truck;
+    let glide: { x: number; y: number } | null = null;
 
     const tick = (t: number) => {
       const dt = t - last;
@@ -528,6 +528,39 @@ export default function PlaygroundPals() {
       if (ev.newStars) {
         sfx.unlock();
         showToast(`⭐ Your park is now ${ev.newStars} stars! Kids earn more smiles.`);
+      }
+      if (ev.truckArrived) {
+        sfx.truck();
+        showToast("🍦 The ice cream truck is here! Tap it to make ice cream.");
+      }
+      if (shopRef.current) holdTruck(park);
+      // Here comes the truck: glide the camera so its parking spot is in view.
+      if (park.truck && !hadTruck) {
+        const bottom = VIEW_H * cell;
+        const left = TRUCK_PARK_X * cell - cell;
+        const right = (TRUCK_PARK_X + TRUCK_W + 1) * cell;
+        const c = camRef.current;
+        const want = {
+          x: right > c.x + view.w ? right - view.w : left < c.x ? left : c.x,
+          y: bottom > c.y + view.h ? bottom - view.h : c.y,
+        };
+        if (want.x !== c.x || want.y !== c.y) glide = clampCam(want, cell, view);
+      }
+      hadTruck = !!park.truck;
+      if (glide) {
+        const c = camRef.current;
+        const k = Math.min(1, dt / 220);
+        camRef.current = { x: c.x + (glide.x - c.x) * k, y: c.y + (glide.y - c.y) * k };
+        if (Math.abs(glide.x - camRef.current.x) < 0.5 && Math.abs(glide.y - camRef.current.y) < 0.5) {
+          camRef.current = glide;
+          glide = null;
+        }
+        if (pointers.current.size) glide = null;
+      }
+      const open = park.truck?.phase === "parked" && !park.truck.done;
+      if (open !== truckOpenRef.current) {
+        truckOpenRef.current = open;
+        setTruckOpen(open);
       }
       if (selectedRef.current !== null && !kidById(park, selectedRef.current)) setSelectedKid(null);
       if (park.smiles !== lastSmiles || park.kids.length !== lastKids) {
@@ -565,6 +598,52 @@ export default function PlaygroundPals() {
   };
 
   // ── Tools ──
+  // ── Ice cream truck ──
+  function openShop() {
+    const park = parkRef.current;
+    if (!park) return;
+    if (park.truck?.phase !== "parked" || park.truck.done) {
+      sfx.tap();
+      showToast(park.truck ? "The truck is on its way! 🍦" : "The ice cream truck comes by every few minutes. 🍦");
+      return;
+    }
+    unlockAudio();
+    sfx.tap();
+    const fans = truckFans(park);
+    const want = lineLength(fans.length);
+    const others = park.kids.filter((k) => !k.treat && !fans.includes(k) && k.state !== "exit" && k.state !== "leave");
+    for (let i = others.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [others[i], others[j]] = [others[j], others[i]];
+    }
+    const kids = [...fans, ...others].slice(0, want);
+    const line: Customer[] = kids.map((k) => ({ id: k.id, name: k.name, look: k.look }));
+    // Passers-by on the street fill out a short line.
+    for (let i = 0; line.length < want; i++) {
+      line.push({ id: -1 - i, name: VISITOR_NAMES[Math.floor(Math.random() * VISITOR_NAMES.length)], look: randomLook() });
+    }
+    setSelectedKid(null);
+    setShop(line);
+  }
+
+  const onShopServe = (id: number, smiles: number) => {
+    const park = parkRef.current;
+    if (!park) return;
+    serveKid(park, id, smiles);
+    refreshHud();
+  };
+
+  const onShopClose = (finished: boolean) => {
+    const park = parkRef.current;
+    setShop(null);
+    if (!park) return;
+    if (finished) {
+      closeTruck(park);
+      showToast("🍦 Thanks for scooping! The truck will be back soon.");
+    }
+    save();
+  };
+
   const chooseTool = (next: Tool) => {
     unlockAudio();
     sfx.tap();
@@ -941,7 +1020,9 @@ export default function PlaygroundPals() {
       if (!g.lookFrom.panning && park) {
         const sparkle = sparkleAtPoint(park, p.px, p.py, cell);
         const plot = sparkle === null ? plotAtPoint(park, p.px, p.py, cell) : null;
-        if (sparkle !== null) {
+        if (sparkle === null && truckAtPoint(park, p.px, p.py, cell)) {
+          openShop();
+        } else if (sparkle !== null) {
           const got = collectSparkle(park, sparkle);
           sfx.unlock();
           if (got) refreshHud();
@@ -1101,6 +1182,11 @@ export default function PlaygroundPals() {
           {gift && (
             <KitButton size="sm" icon={faGift} className="pg-gift" onClick={openGift}>
               <span className="pg-btn-label">Daily gift</span>
+            </KitButton>
+          )}
+          {truckOpen && (
+            <KitButton size="sm" icon={faIceCream} className="pg-truck-btn" onClick={openShop}>
+              <span className="pg-btn-label">Ice cream!</span>
             </KitButton>
           )}
           <KitButton size="sm" variant="neutral" icon={faFlag} className="pg-goals-btn" onClick={() => setGoalsOpen(true)}>
@@ -1338,6 +1424,9 @@ export default function PlaygroundPals() {
           </>
         )}
       </KitDialog>
+
+      {/* ── Ice cream truck ── */}
+      <ScoopShop game={game} open={shop !== null} customers={shop ?? []} onServe={onShopServe} onClose={onShopClose} />
 
       {/* ── Goals & rating ── */}
       <KitDialog game={game} open={goalsOpen} onClose={() => setGoalsOpen(false)} icon={faFlag} title="Park goals" className="pg-goals">

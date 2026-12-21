@@ -17,7 +17,7 @@ import {
   starPath,
   type Ctx,
 } from "~/games/towerdefense/art";
-import { CHUNK, COLS, DAY_MS, GATE_TILES, PIECES, ROWS, SPARKLE_MS, type KidLook, type PieceId } from "./config";
+import { CHUNK, COLS, DAY_MS, GATE_TILES, PIECES, ROWS, SPARKLE_MS, TRUCK_W, type KidLook, type PieceId } from "./config";
 import {
   buyablePlots,
   canPlace,
@@ -303,6 +303,177 @@ export function sparkleAtPoint(park: Park, px: number, py: number, s: number) {
     if (d < s * 0.6 && (!best || d < best.d)) best = { id: sp.id, d };
   }
   return best?.id ?? null;
+}
+
+// ─── Ice cream truck ──────────────────────────────────────────────────────────
+
+const TRUCK_GROUND = ROWS + 1.05;
+const TRUCK_H = 1.75;
+
+function roundBox(ctx: Ctx, x: number, y: number, w: number, h: number, r: number | number[], fill: string, s: number, k = 0.9) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ink(ctx, s, k);
+}
+
+function wheel(ctx: Ctx, x: number, y: number, s: number, spin: number) {
+  const r = s * 0.27;
+  circle(ctx, x, y, r, INK);
+  circle(ctx, x, y, r * 0.55, "#e5e7eb");
+  ctx.strokeStyle = "#94a3b8";
+  ctx.lineWidth = Math.max(1, s * 0.03);
+  for (let i = 0; i < 3; i++) {
+    const a = spin + (i * TAU) / 3;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * r * 0.5, y + Math.sin(a) * r * 0.5);
+    ctx.stroke();
+  }
+}
+
+function drawTruck(ctx: Ctx, park: Park, s: number, t: number) {
+  const tr = park.truck;
+  if (!tr) return;
+  const moving = tr.phase !== "parked";
+  const x0 = tr.x * s;
+  const ground = (TRUCK_GROUND + TOP) * s;
+  const bob = moving ? Math.sin(t * 0.03) * s * 0.025 : 0;
+  shadow(ctx, x0 + (TRUCK_W * s) / 2, ground + s * 0.04, (TRUCK_W * s) / 2 + s * 0.1, s * 0.16, 0.22);
+
+  const bodyW = 2.45 * s;
+  const bodyTop = ground - s * 0.25 - s * 1.35 + bob;
+  // Cab (front, facing right) with a big windshield.
+  const cabX = x0 + bodyW - s * 0.1;
+  const cabW = TRUCK_W * s - bodyW + s * 0.1;
+  const cabTop = ground - s * 0.25 - s * 0.95 + bob;
+  roundBox(ctx, cabX, cabTop, cabW, s * 0.95, [s * 0.1, s * 0.38, s * 0.12, s * 0.06], "#fde2f0", s);
+  roundBox(ctx, cabX + cabW * 0.3, cabTop + s * 0.12, cabW * 0.55, s * 0.38, [s * 0.06, s * 0.25, s * 0.04, s * 0.04], "#bae6fd", s, 0.6);
+  circle(ctx, cabX + cabW * 0.45, cabTop + s * 0.22, s * 0.05, "rgba(255,255,255,0.85)");
+  // Headlight.
+  circle(ctx, cabX + cabW - s * 0.08, cabTop + s * 0.68, s * 0.07, "#fde047");
+
+  // Box with the serving window.
+  roundBox(ctx, x0, bodyTop, bodyW, s * 1.35, s * 0.16, "#fffafc", s);
+  ctx.fillStyle = "#f472b6";
+  ctx.fillRect(x0 + s * 0.04, bodyTop + s * 1.0, bodyW - s * 0.08, s * 0.22);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `700 ${Math.max(7, Math.round(s * 0.17))}px Fredoka, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("ICE CREAM", x0 + bodyW / 2, bodyTop + s * 1.115);
+  // Window, a counter, and a striped awning.
+  const wx = x0 + s * 0.3;
+  const ww = bodyW - s * 0.6;
+  const wy = bodyTop + s * 0.38;
+  roundBox(ctx, wx, wy, ww, s * 0.5, s * 0.06, "#fef3c7", s, 0.6);
+  // Little cones waiting on the shelf.
+  for (let i = 0; i < 4; i++) {
+    const cx = wx + ww * (0.18 + i * 0.21);
+    const cy = wy + s * 0.32;
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.06, cy);
+    ctx.lineTo(cx, cy + s * 0.13);
+    ctx.lineTo(cx + s * 0.06, cy);
+    ctx.fillStyle = "#d97706";
+    ctx.fill();
+    circle(ctx, cx, cy - s * 0.03, s * 0.065, ["#f9a8d4", "#fef9c3", "#a7f3d0", "#c4b5fd"][i]);
+  }
+  ctx.fillStyle = "#e7c9a3";
+  ctx.fillRect(wx - s * 0.06, wy + s * 0.46, ww + s * 0.12, s * 0.08);
+  const stripes = 6;
+  for (let i = 0; i < stripes; i++) {
+    const ax = wx - s * 0.12 + ((ww + s * 0.24) * i) / stripes;
+    const aw = (ww + s * 0.24) / stripes;
+    ctx.beginPath();
+    ctx.moveTo(ax, wy - s * 0.2);
+    ctx.lineTo(ax + aw, wy - s * 0.2);
+    ctx.lineTo(ax + aw, wy - s * 0.02);
+    ctx.arc(ax + aw / 2, wy - s * 0.02, aw / 2, 0, Math.PI);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 ? "#ffffff" : "#f472b6";
+    ctx.fill();
+    ink(ctx, s, 0.4);
+  }
+
+  // Giant cone on the roof.
+  const rc = { x: x0 + bodyW / 2, y: bodyTop - s * 0.05 };
+  const wob = Math.sin(t * 0.004) * 0.08;
+  ctx.save();
+  ctx.translate(rc.x, rc.y);
+  ctx.rotate(wob);
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.2, -s * 0.38);
+  ctx.lineTo(0, 0);
+  ctx.lineTo(s * 0.2, -s * 0.38);
+  ctx.closePath();
+  ctx.fillStyle = "#f59e0b";
+  ctx.fill();
+  ink(ctx, s, 0.6);
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.48, s * 0.22, 0, TAU);
+  ctx.fillStyle = "#f9a8d4";
+  ctx.fill();
+  ink(ctx, s, 0.6);
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.72, s * 0.17, 0, TAU);
+  ctx.fillStyle = "#fef3c7";
+  ctx.fill();
+  ink(ctx, s, 0.6);
+  circle(ctx, s * 0.02, -s * 0.92, s * 0.065, "#ef4444");
+  ctx.restore();
+
+  // Wheels.
+  const spin = (tr.x * 1.6) % TAU;
+  wheel(ctx, x0 + s * 0.6, ground - s * 0.12, s, spin);
+  wheel(ctx, x0 + TRUCK_W * s - s * 0.55, ground - s * 0.12, s, spin);
+
+  // Music notes while it's parked.
+  if (!moving) {
+    ctx.font = `700 ${Math.round(s * 0.32)}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    for (let i = 0; i < 2; i++) {
+      const ph = ((t / 1600 + i * 0.5) % 1 + 1) % 1;
+      ctx.globalAlpha = Math.sin(ph * Math.PI);
+      ctx.fillStyle = i ? "#ec4899" : "#8b5cf6";
+      ctx.fillText(i ? "♫" : "♪", rc.x + s * (0.55 + i * 0.25) + Math.sin(ph * 6) * s * 0.08, rc.y - s * 0.4 - ph * s * 0.9);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** A bouncing "tap me" bubble over the parked truck. */
+function drawTruckCall(ctx: Ctx, park: Park, s: number, t: number) {
+  const tr = park.truck;
+  if (!tr || tr.phase !== "parked" || tr.done) return;
+  const cx = (tr.x + TRUCK_W / 2) * s;
+  const y = (TRUCK_GROUND + TOP - TRUCK_H - 1.15) * s - Math.abs(Math.sin(t * 0.005)) * s * 0.15;
+  const label = "🍦 Tap me!";
+  ctx.font = `700 ${Math.max(10, Math.round(s * 0.3))}px Fredoka, system-ui, sans-serif`;
+  const w = ctx.measureText(label).width + s * 0.4;
+  const h = s * 0.5;
+  ctx.beginPath();
+  ctx.roundRect(cx - w / 2, y - h / 2, w, h, h / 2);
+  ctx.moveTo(cx - s * 0.1, y + h / 2 - 1);
+  ctx.lineTo(cx, y + h / 2 + s * 0.14);
+  ctx.lineTo(cx + s * 0.1, y + h / 2 - 1);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ink(ctx, s, 0.6, "#ec4899");
+  ctx.fillStyle = "#be185d";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, cx, y + 1);
+}
+
+/** Is (px, py) — world pixels — on the ice cream truck? */
+export function truckAtPoint(park: Park, px: number, py: number, s: number) {
+  const tr = park.truck;
+  if (!tr) return false;
+  const x = px / s;
+  const y = py / s - TOP;
+  return x >= tr.x - 0.2 && x <= tr.x + TRUCK_W + 0.2 && y >= TRUCK_GROUND - TRUCK_H - 1.5 && y <= TRUCK_GROUND + 0.3;
 }
 
 /** 0 by day, up to about 0.45 in the middle of the night. */
@@ -1582,6 +1753,7 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
       if (!owns(park, x + 1, y)) items.push({ key: y + 0.5, draw: () => fenceV(ctx, x + 1, y, s) });
     }
   items.push({ key: ROWS + 0.05, draw: () => drawGate(ctx, s, o.name) });
+  if (park.truck) items.push({ key: TRUCK_GROUND, draw: () => drawTruck(ctx, park, s, t) });
 
   const price = nextLandPrice(park);
   for (const p of buyablePlots(park)) {
@@ -1635,6 +1807,8 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
   }
 
   drawNight(ctx, park, s, c, t);
+
+  drawTruckCall(ctx, park, s, t);
 
   // Bubbles, names and floating smiles on top of everything.
   for (const k of park.kids) if (visible(k.x - 1, k.y - 1, 2, 2)) drawKidLabels(ctx, k, s, k.id === o.selectedKid);

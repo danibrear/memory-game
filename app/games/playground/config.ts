@@ -44,6 +44,24 @@ export const SUPER_STAR_CHANCE = 0.05;
 /** One full day and night, in ms. */
 export const DAY_MS = 6 * 60 * 1000;
 
+// ─── Ice cream truck ──────────────────────────────────────────────────────────
+/** First visit soon after opening, so it gets discovered. */
+export const TRUCK_FIRST_MS = 45_000;
+/** Then every few minutes. */
+export const TRUCK_EVERY_MS: [number, number] = [150_000, 240_000];
+/** How long it waits by the gate before driving off. */
+export const TRUCK_STAY_MS = 90_000;
+/** Where the truck parks: its left edge, on the street right of the gate. */
+export const TRUCK_PARK_X = 30.5;
+export const TRUCK_W = 3.4;
+export const TRUCK_SPEED = 7;
+/** Chance an idle kid runs over to wait by the gate for ice cream. */
+export const TRUCK_FAN_CHANCE = 0.35;
+/** At most this many kids wait by the gate; the rest keep playing. */
+export const TRUCK_MAX_FANS = 6;
+/** How long a kid waits for ice cream before going back to play. */
+export const TRUCK_PATIENCE_MS = 35_000;
+
 /** Visitors who wander in on their own. Kids the player makes never leave. */
 export const MAX_KIDS = 60;
 export const BASE_VISITORS = 3;

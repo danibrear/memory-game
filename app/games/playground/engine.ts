@@ -48,6 +48,15 @@ import {
   WALK_SPEED,
   type KidLook,
   type PieceId,
+  TRUCK_EVERY_MS,
+  TRUCK_FAN_CHANCE,
+  TRUCK_MAX_FANS,
+  TRUCK_PATIENCE_MS,
+  TRUCK_FIRST_MS,
+  TRUCK_PARK_X,
+  TRUCK_SPEED,
+  TRUCK_STAY_MS,
+  TRUCK_W,
 } from "./config";
 
 // ─── Randomness (swappable for tests) ─────────────────────────────────────────
@@ -158,6 +167,19 @@ export interface Kid {
   doing: string;
   /** A Super Star visitor: doubles smiles while in the park. */
   special: boolean;
+  /** Got an ice cream from the truck this visit. */
+  treat: boolean;
+}
+
+/** The ice cream truck that visits now and then. */
+export interface Truck {
+  phase: "coming" | "parked" | "going";
+  /** Left edge, in tiles. */
+  x: number;
+  /** ms spent parked. */
+  ms: number;
+  /** The player has served everyone they want to this visit. */
+  done: boolean;
 }
 
 /** A twinkly bonus a kid leaves behind. Tap it to collect. */
@@ -210,6 +232,10 @@ export interface Park {
   /** Local date (YYYY-MM-DD) the daily gift was last opened, and the streak. */
   lastGift: string;
   giftStreak: number;
+  truck: Truck | null;
+  /** park.time when the next truck turns up. */
+  nextTruck: number;
+  icecreamsServed: number;
 }
 
 export interface StepEvents {
@@ -222,6 +248,8 @@ export interface StepEvents {
   superStar: Kid | null;
   /** The park's star rating went up to this. */
   newStars: number;
+  /** The ice cream truck just parked by the gate. */
+  truckArrived: boolean;
 }
 
 // ─── Grid helpers ─────────────────────────────────────────────────────────────
@@ -624,6 +652,7 @@ export function addKid(
     seed: rand() * 1000,
     doing: "Arriving",
     special: false,
+    treat: false,
   };
   if (o.inside) {
     const spot = randomWalkable(park);
@@ -1030,6 +1059,8 @@ function choose(park: Park, k: Kid) {
     return;
   }
 
+  if (park.truck?.phase === "parked" && !park.truck.done && !k.treat && rand() < TRUCK_FAN_CHANCE && goToTruck(park, k)) return;
+
   const here = { x: k.x, y: k.y };
   const tired = k.energy < 0.35;
   const options: { piece: Piece; score: number; free: number }[] = [];
@@ -1215,7 +1246,10 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
         } else {
           k.idleFor = between(1200, 3200);
           setState(k, "idle");
-          if (k.energy < 0.25 && k.own) {
+          if (k.doing === WAITING) {
+            // Wait by the gate for as long as the truck stays.
+            k.idleFor = park.truck?.phase === "parked" ? TRUCK_PATIENCE_MS : 0;
+          } else if (k.energy < 0.25 && k.own) {
             k.doing = "Resting on the grass";
             k.idleFor = 4500;
           }
@@ -1328,6 +1362,11 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
       k.pose = k.doing === "Resting on the grass" ? "sit" : "stand";
       if (k.timer >= k.idleFor) {
         if (k.doing === "Resting on the grass") k.energy = Math.min(1, k.energy + 0.35);
+        if (k.doing === WAITING) {
+          // Got tired of waiting: back to playing (they can still be served).
+          k.doing = "Wandering";
+          if (park.truck?.phase === "parked") say(k, "🛝", 1400);
+        }
         setState(k, "choose");
       }
       break;
@@ -1357,12 +1396,116 @@ function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
   }
 }
 
+// ─── Ice cream truck ─────────────────────────────────────────────────────────
+
+const WAITING = "Waiting for ice cream";
+
+/** Kids gather just inside the gate, near where the truck parks. */
+function goToTruck(park: Park, k: Kid): boolean {
+  const fans = park.kids.filter((o) => o.doing === WAITING).length;
+  if (fans >= TRUCK_MAX_FANS) return false;
+  const row = ROWS - 1;
+  const spots: Pt[] = [];
+  for (let x = 24; x <= 34; x++) for (const y of [row, row - 1]) if (walkable(park, x, y)) spots.push({ x, y });
+  if (!spots.length) return false;
+  const spot = spots[Math.floor(rand() * spots.length)];
+  if (!walkTo(park, k, spot, "idle")) return false;
+  k.doing = WAITING;
+  k.idleFor = TRUCK_PATIENCE_MS;
+  say(k, "🍦", 2200);
+  return true;
+}
+
+/** Kids waiting by the gate (first in line first), for the scoop game. */
+export function truckFans(park: Park): Kid[] {
+  return park.kids.filter((k) => k.doing === WAITING && !k.treat && k.state !== "leave" && k.state !== "exit");
+}
+
+export const truckHere = (park: Park) => park.truck?.phase === "parked";
+
+/** Bring the truck now (used for testing and a "call the truck" moment). */
+export function callTruck(park: Park) {
+  if (park.truck) return;
+  park.truck = { phase: "coming", x: -TRUCK_W - 1, ms: 0, done: false };
+}
+
+/** A kid got their cone: happy, a bit of energy back, and back to playing. */
+export function serveKid(park: Park, kidId: number, smiles: number) {
+  const k = kidById(park, kidId);
+  if (smiles > 0) {
+    park.smiles += smiles;
+    park.totalSmiles += smiles;
+  }
+  park.icecreamsServed++;
+  if (!k) return;
+  k.treat = true;
+  k.energy = Math.min(1, k.energy + 0.3);
+  say(k, "🍦😋", 2600);
+  park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${smiles}`, ms: 0 });
+  if (k.doing === WAITING) {
+    k.doing = "Eating ice cream";
+    k.idleFor = k.timer + 3500;
+  }
+}
+
+/** Keep the truck parked while the player is scooping. */
+export function holdTruck(park: Park) {
+  const tr = park.truck;
+  if (tr?.phase === "parked") tr.ms = Math.min(tr.ms, TRUCK_STAY_MS - 8000);
+}
+
+/** Done scooping for this visit: the truck heads off soon. */
+export function closeTruck(park: Park) {
+  if (!park.truck) return;
+  park.truck.done = true;
+  park.truck.ms = Math.max(park.truck.ms, TRUCK_STAY_MS - 6000);
+}
+
+function stepTruck(park: Park, dt: number, ev: StepEvents) {
+  const tr = park.truck;
+  if (!tr) {
+    if (park.time >= park.nextTruck) callTruck(park);
+    return;
+  }
+  const move = (TRUCK_SPEED * dt) / 1000;
+  if (tr.phase === "coming") {
+    // Ease in to the parking spot.
+    const left = TRUCK_PARK_X - tr.x;
+    tr.x += Math.min(left, Math.max(move * 0.25, move * Math.min(1, left / 4)));
+    if (TRUCK_PARK_X - tr.x < 0.02) {
+      tr.x = TRUCK_PARK_X;
+      tr.phase = "parked";
+      tr.ms = 0;
+      ev.truckArrived = true;
+    }
+  } else if (tr.phase === "parked") {
+    tr.ms += dt;
+    if (tr.ms >= TRUCK_STAY_MS) {
+      tr.phase = "going";
+      for (const k of park.kids) {
+        if (k.doing === WAITING) {
+          k.doing = "Wandering";
+          k.idleFor = 0;
+          if (k.state === "idle") say(k, "😢", 1500);
+        }
+      }
+    }
+  } else {
+    tr.x += move * Math.min(1, 0.3 + (tr.x - TRUCK_PARK_X) / 3);
+    if (tr.x > COLS + 1) {
+      park.truck = null;
+      park.nextTruck = park.time + between(TRUCK_EVERY_MS[0], TRUCK_EVERY_MS[1]);
+      for (const k of park.kids) k.treat = false;
+    }
+  }
+}
+
 // ─── Main step ────────────────────────────────────────────────────────────────
 
 export function step(park: Park, dtIn: number): StepEvents {
   const dt = Math.min(100, dtIn);
   park.time += dt;
-  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false, superStar: null, newStars: 0 };
+  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false, superStar: null, newStars: 0, truckArrived: false };
   const before = park.smiles;
   const starsBefore = parkStars(park);
 
@@ -1385,6 +1528,8 @@ export function step(park: Park, dtIn: number): StepEvents {
       if (kid.special) ev.superStar = kid;
     }
   }
+
+  stepTruck(park, dt, ev);
 
   for (const sp of park.sparkles) sp.ms += dt;
   park.sparkles = park.sparkles.filter((sp) => sp.ms < SPARKLE_MS);
@@ -1444,6 +1589,9 @@ export function emptyPark(): Park {
     goalsDone: [],
     lastGift: "",
     giftStreak: 0,
+    truck: null,
+    nextTruck: TRUCK_FIRST_MS,
+    icecreamsServed: 0,
   };
 }
 
@@ -1492,6 +1640,7 @@ export interface SavedPark {
   goalsDone?: string[];
   lastGift?: string;
   giftStreak?: number;
+  icecreamsServed?: number;
 }
 
 export function serialize(park: Park, now: number): SavedPark {
@@ -1516,6 +1665,7 @@ export function serialize(park: Park, now: number): SavedPark {
     goalsDone: park.goalsDone,
     lastGift: park.lastGift,
     giftStreak: park.giftStreak,
+    icecreamsServed: park.icecreamsServed,
   };
 }
 
@@ -1537,6 +1687,7 @@ export function deserialize(saved: SavedPark): Park {
   park.bestKids = saved.bestKids ?? 0;
   park.lastGift = saved.lastGift ?? "";
   park.giftStreak = saved.giftStreak ?? 0;
+  park.icecreamsServed = saved.icecreamsServed ?? 0;
   const oldCols = saved.cols ?? 16;
   for (const i of saved.paths ?? []) {
     const x = (i % oldCols) + ox;

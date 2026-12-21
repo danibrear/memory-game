@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { mulberry32 } from "~/games/towerdefense/art";
-import { CHUNK, COLS, GATE_TILES, OFFLINE_CAP_MIN, START_ORIGIN, landPrice } from "./config";
+import { CHUNK, COLS, GATE_TILES, TRUCK_FIRST_MS, TRUCK_PARK_X, TRUCK_STAY_MS, OFFLINE_CAP_MIN, START_ORIGIN, landPrice } from "./config";
 import { activeGoals, claimGift, claimGoal, giftReady, giftValue } from "./goals";
 import {
   addKid,
   buyPlot,
+  callTruck,
+  closeTruck,
+  serveKid,
+  truckFans,
   buyablePlots,
   collectSparkle,
   nextLandPrice,
@@ -172,6 +176,7 @@ describe("kids", () => {
   it("use every kind of equipment", () => {
     const park = emptyPark();
     park.smiles = 100000;
+    park.nextTruck = Infinity;
     const plays = ["monkey", "tire", "wall", "trampoline", "playhouse", "hopscotch", "picnic", "icecream"] as const;
     let x = O.x;
     for (const t of plays) {
@@ -338,5 +343,46 @@ describe("rewards", () => {
     expect(park.smiles).toBe(before + sp.value);
     expect(park.sparklesCollected).toBe(1);
     expect(collectSparkle(park, sp.id)).toBe(0);
+  });
+});
+
+describe("ice cream truck", () => {
+  it("drives up, draws a crowd, and leaves after a while", () => {
+    const park = createPark();
+    for (let i = 0; i < 8; i++) addKid(park, { name: `K${i}`, look: randomLook(), own: true });
+    let arrived = false;
+    for (let t = 0; t < TRUCK_FIRST_MS + 20_000 && !arrived; t += 50) arrived = step(park, 50).truckArrived;
+    expect(arrived).toBe(true);
+    expect(park.truck).toMatchObject({ phase: "parked", x: TRUCK_PARK_X });
+    run(park, 20_000);
+    const fans = truckFans(park);
+    expect(fans.length).toBeGreaterThan(0);
+    for (const k of fans) expect(k.y).toBeGreaterThan(START_ORIGIN.y + 10);
+    run(park, TRUCK_STAY_MS);
+    expect(park.truck?.phase ?? "gone").not.toBe("parked");
+    run(park, 15_000);
+    expect(park.truck).toBeNull();
+    expect(truckFans(park)).toEqual([]);
+    expect(park.nextTruck).toBeGreaterThan(park.time);
+  });
+
+  it("serving gives smiles, a treat, and counts for goals", () => {
+    const park = createPark();
+    const kid = addKid(park, { name: "A", look: randomLook(), own: true, inside: true });
+    callTruck(park);
+    run(park, 10_000);
+    expect(park.truck?.phase).toBe("parked");
+    const before = park.smiles;
+    serveKid(park, kid.id, 9);
+    serveKid(park, -1, 5); // a passer-by
+    expect(park.smiles).toBe(before + 14);
+    expect(park.icecreamsServed).toBe(2);
+    expect(kid.treat).toBe(true);
+    expect(truckFans(park)).not.toContain(kid);
+    closeTruck(park);
+    run(park, 25_000);
+    expect(park.truck).toBeNull();
+    const back = deserialize(JSON.parse(JSON.stringify(serialize(park, 0))));
+    expect(back.icecreamsServed).toBe(2);
   });
 });

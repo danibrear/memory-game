@@ -51,4 +51,16 @@ export const sfx = {
   hello: () => [523, 784].forEach((f, i) => tone(f, 0.12, "triangle", 0.06, 1, i * 0.09)),
   unlock: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.2, "triangle", 0.09, 1, i * 0.1)),
   tap: () => tone(600, 0.05, "sine", 0.05, 1.3),
+  /** A soft plop as a scoop lands on the cone. */
+  scoop: () => {
+    tone(320 + Math.random() * 60, 0.09, "sine", 0.09, 0.55);
+    tone(900, 0.04, "triangle", 0.03, 1.4, 0.05);
+  },
+  /** Ding-ding! A cone handed over. */
+  serve: () => [1047, 1319, 1568].forEach((f, i) => tone(f, 0.16, "triangle", 0.06, 1, i * 0.07)),
+  /** The truck's little music-box tune as it pulls up (an original jingle). */
+  truck: () =>
+    [784, 659, 784, 880, 784, 659, 523, 587, 659].forEach((f, i) =>
+      tone(f, 0.18, "triangle", 0.045, 1, i * 0.16),
+    ),
 };
