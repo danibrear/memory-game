@@ -80,7 +80,7 @@ import {
   type Choice,
 } from "~/components/game/GameKit";
 import { HomeBody } from "~/components/eggs/HomeMenu";
-import { ACHIEVEMENTS, achievementById } from "~/games/eggs/achievements";
+import { ACHIEVEMENTS, achievementById, earnedCount } from "~/games/eggs/achievements";
 import { setMusic, setMusicMood, setMuted, sfx, unlockAudio } from "~/games/eggs/audio";
 import {
   BIOMES,
@@ -89,6 +89,7 @@ import {
   PETS,
   AD_AWAY_MULT,
   AD_REWARDS,
+  FANSCOUT_PROMOS,
   AD_VISIT_STARS,
   adRewardById,
   FREEZE_CD,
@@ -146,6 +147,7 @@ import {
 import {
   adVisit,
   adWait,
+  promosOn,
   anyFusable,
   bookCount,
   buy,
@@ -352,7 +354,7 @@ interface Hud {
   zoom: number;
   happy: number;
   dice: number;
-  /** Seconds until the FanScout ad is ready again; 0 = ready, -1 = never offered (Cozy). */
+  /** Seconds until the FanScout ad is ready again; 0 = ready, -1 = never offered (Cozy, or promos off). */
   adWait: number;
   /** Whole seconds left on each ad boost. */
   boostCoins: number;
@@ -454,7 +456,7 @@ function hudOf(g: Game): Hud {
     zoom: Math.ceil(g.zoomT),
     happy: Math.ceil(g.happyT),
     dice: g.dice,
-    adWait: g.cozy ? -1 : adWait(g),
+    adWait: promosOn(g) ? adWait(g) : -1,
     boostCoins: Math.ceil(g.frenzy),
     boostHatch: Math.ceil(g.hatchT),
     boostLuck: Math.ceil(g.luckT),
@@ -462,7 +464,7 @@ function hudOf(g: Game): Hud {
     pets: g.pets.length,
     cap: penCap(g),
     book: bookCount(g.book),
-    trophies: Object.keys(g.ach).length,
+    trophies: earnedCount(Object.keys(g.ach)),
     dash: g.up.dash,
     frenzy: g.frenzy > 0,
     rush: g.player.rushT > 0,
@@ -1459,6 +1461,7 @@ export default function SneakyEggs() {
 
   /* The FanScout ad: the longer you watch, the more boosts you collect. */
   const openAd = (from: AdPlacement) => {
+    if (!FANSCOUT_PROMOS) return;
     if (from === "title") {
       titleAdRef.current.opened++;
       setAd(from);
@@ -1846,7 +1849,7 @@ export default function SneakyEggs() {
               {g.stats.fused} fusions
             </StatPill>
             <StatPill icon={faTrophy} color="#f59e0b" label="Trophies">
-              {Object.keys(g.ach).length} trophies
+              {earnedCount(Object.keys(g.ach))} trophies
             </StatPill>
           </div>
           <div className="dg-row" style={{ marginTop: 8 }}>
@@ -1861,7 +1864,7 @@ export default function SneakyEggs() {
 
   if (phase === "START" || !g) {
     const found = save.game ? bookCount(save.game.book) : 0;
-    const trophies = save.game?.ach?.length ?? 0;
+    const trophies = earnedCount(save.game?.ach ?? []);
     const hat = save.game?.hat;
     const playRow = (
       <div className="dg-row">
@@ -1918,7 +1921,7 @@ export default function SneakyEggs() {
               Your pets earned {fmtCoins(away)} coins{awayBoosted ? ", doubled by FanScout!" : "!"}
             </Banner>
           )}
-          {away > 0 && !awayBoosted && !save.cozy && (
+          {FANSCOUT_PROMOS && away > 0 && !awayBoosted && !save.cozy && (
             <button type="button" className="se-fsbtn is-ready is-inline" onClick={() => openAd("title")}>
               <FanScoutTile size={34} />
               <span className="se-fsbtn-text">
@@ -2002,20 +2005,22 @@ export default function SneakyEggs() {
             )}
           </div>
 
-          <a
-            className="se-fs-strip"
-            href={fanscoutUrl("title-strip")}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => titleAdRef.current.clicked++}>
-            <FanScoutTile size={40} />
-            <span className="se-fs-strip-text">
-              <small>From the maker of this game</small>
-              <b>{FANSCOUT.name}</b>
-              <em>{AD_SLIDES[0].title.join(" ")}</em>
-            </span>
-            <i>{FANSCOUT.site}</i>
-          </a>
+          {FANSCOUT_PROMOS && (
+            <a
+              className="se-fs-strip"
+              href={fanscoutUrl("title-strip")}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => titleAdRef.current.clicked++}>
+              <FanScoutTile size={40} />
+              <span className="se-fs-strip-text">
+                <small>From the maker of this game</small>
+                <b>{FANSCOUT.name}</b>
+                <em>{AD_SLIDES[0].title.join(" ")}</em>
+              </span>
+              <i>{FANSCOUT.site}</i>
+            </a>
+          )}
         </StartScreen>
 
         <FanScoutAd

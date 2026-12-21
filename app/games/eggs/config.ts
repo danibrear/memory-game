@@ -1112,6 +1112,16 @@ export const SEEK_TUNING = {
 // The ad only ever advertises our own app. How it looks and what it says is in
 // `fanscout.ts`; what it pays out is here.
 
+/**
+ * The one switch for every FanScout promo: the HUD button, the sign at home, the
+ * Shop row, the title-screen offer and strip, the ad itself and its two trophies.
+ *
+ * Off since November 16, 2026. Children play this game, and an ad that pays
+ * rewards for watching is not something to put in front of them. While this is
+ * false nothing below is shown to anyone, in either game style.
+ */
+export const FANSCOUT_PROMOS: boolean = false;
+
 export type AdRewardId = "hatch" | "coins" | "luck" | "prize";
 
 /**

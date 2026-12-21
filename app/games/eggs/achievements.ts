@@ -7,6 +7,7 @@
 import {
   BIOMES,
   BUILDING_IDS,
+  FANSCOUT_PROMOS,
   BUILDING_MAX,
   FUSE_COUNT,
   MYTHIC,
@@ -36,6 +37,8 @@ export interface Achievement {
   progress: (g: Game) => number;
   /** Hidden until earned: shows as "???" in the list. */
   secret?: boolean;
+  /** Only earned from the FanScout ad, so it is left out while the promos are off. */
+  promo?: boolean;
 }
 
 const foundOfRarity = (g: Game, r: Rarity) =>
@@ -52,7 +55,7 @@ const maxedUpgrades = (g: Game) => UPGRADE_IDS.filter((id) => g.up[id] >= maxLev
 
 const landBadge = (name: string) => `${name.split(" ").pop()} Expert`;
 
-export const ACHIEVEMENTS: Achievement[] = [
+const ALL_ACHIEVEMENTS: Achievement[] = [
   // Eggs
   { id: "egg-1", name: "Egg-cellent Start", desc: "Bring your first egg home.", kind: "egg", stars: 1, target: 1, progress: (g) => g.stats.eggs },
   { id: "egg-10", name: "Egg Runner", desc: "Bring 10 eggs home.", kind: "egg", stars: 2, target: 10, progress: (g) => g.stats.eggs },
@@ -74,8 +77,8 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "freeze-10", name: "Ice Cold", desc: "Freeze the Grumbles 10 times.", kind: "skill", stars: 3, target: 10, progress: (g) => g.stats.freezes },
   { id: "sent-home-10", name: "Frequent Flyer", desc: "Get sent back to the start 10 times.", kind: "skill", stars: 2, target: 10, progress: (g) => g.stats.sentHome },
   { id: "courier-50", name: "Special Delivery", desc: "Let the courier bring home 50 eggs.", kind: "coin", stars: 4, target: 50, progress: (g) => g.stats.couriered },
-  { id: "boost-5", name: "Fan Favorite", desc: "Collect 5 boosts from FanScout.", kind: "coin", stars: 2, target: 5, progress: (g) => g.stats.adRewards },
-  { id: "boost-50", name: "Superfan", desc: "Collect 50 boosts from FanScout.", kind: "coin", stars: 6, target: 50, progress: (g) => g.stats.adRewards },
+  { id: "boost-5", name: "Fan Favorite", desc: "Collect 5 boosts from FanScout.", kind: "coin", stars: 2, target: 5, progress: (g) => g.stats.adRewards, promo: true },
+  { id: "boost-50", name: "Superfan", desc: "Collect 50 boosts from FanScout.", kind: "coin", stars: 6, target: 50, progress: (g) => g.stats.adRewards, promo: true },
   { id: "rebirth-1", name: "Born Again", desc: "Rebirth for the first time.", kind: "coin", stars: 8, target: 1, progress: (g) => g.stats.rebirths },
   { id: "rebirth-5", name: "Phoenix", desc: "Rebirth 5 times.", kind: "coin", stars: 15, target: 5, progress: (g) => g.stats.rebirths },
   { id: "triple", name: "Triple Scoop", desc: "Bring 3 eggs home in one trip.", kind: "egg", stars: 3, target: 3, progress: (g) => g.stats.maxCarry },
@@ -210,7 +213,17 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "giant", name: "Big Sneak", desc: "Tickle the title screen 7 times.", kind: "secret", stars: 1, target: 1, progress: (g) => flag(g, "giant"), secret: true },
 ];
 
+/** The trophies on offer. FanScout's two are left out while its promos are off. */
+export const ACHIEVEMENTS = ALL_ACHIEVEMENTS.filter((a) => FANSCOUT_PROMOS || !a.promo);
+
 export const achievementById = (id: string) => ACHIEVEMENTS.find((a) => a.id === id);
+
+/**
+ * How many of a player's trophies are on offer right now. A save can hold a
+ * trophy that has since been taken off the list; it stays in the save, and is
+ * left out of "X of Y" so the count can never pass the total.
+ */
+export const earnedCount = (ids: readonly string[]) => ids.filter((id) => achievementById(id)).length;
 
 export const TOTAL_STARS = ACHIEVEMENTS.reduce((n, a) => n + a.stars, 0);
 

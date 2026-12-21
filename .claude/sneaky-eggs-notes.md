@@ -200,6 +200,29 @@ easy to pass on to friends; and (follow-up) make it more of an idle game.
   Book, trophies, stars, hats, trails, decorations, level and Power Eggs stay.
 
 ### The house ad (rebuilt Nov 15: FanScout branding, watch-time rewards, more placements)
+**Switched off on Nov 16, 2026.** After playing it a lot, Dani found the promo
+desperate, and predatory toward the parents of any child playing. Everything in
+this section is hidden behind one switch, `FANSCOUT_PROMOS` in `config.ts`
+(`false`). While it is false, in both game styles:
+- no HUD button, no Shop row, no "Double it" offer and no "From the maker of
+  this game" strip (`promosOn(g)` and `adWait` in `engine.ts`; `hud.adWait` is
+  -1, the same path Cozy style already used);
+- no sign at home at all, not even the tagline Cozy used to show (the solid with
+  seed -3 is not added to the world, so it is neither drawn nor bumped into);
+- the two FanScout trophies (`promo: true` in `achievements.ts`) are left off
+  the list, so there are 123. A player who already earned them keeps them in
+  the save; `earnedCount` leaves them out of "X of Y";
+- boosts a player already had running finish their time, and nothing gives
+  new ones.
+The ad code, `fanscout.ts`, `FanScoutAd.tsx` and the styles are still in the
+repo, unused, until Dani decides between two follow-ups: delete them for good,
+or bring FanScout back for adults only. If it comes back per player (an age
+question, a grown-ups gate), note that the sign is part of the world built once
+at load (`WORLD.solids`), so it would need drawing and bumping decided per game
+rather than by the constant.
+
+The rest of this section describes the promo as it was built.
+
 Dani's brief: the ad named FanScout but looked nothing like it; make opening it
 worth more than a hatch; and show FanScout to players as much as we can.
 

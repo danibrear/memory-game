@@ -1,6 +1,6 @@
 // ─── Sneaky Eggs: simulation (no drawing, no DOM) ───────────────────────────
 
-import { ACHIEVEMENTS } from "./achievements";
+import { ACHIEVEMENTS, earnedCount } from "./achievements";
 import {
   AD_COINS_TIME,
   AD_COOLDOWN,
@@ -11,6 +11,7 @@ import {
   AD_LUCK_TIME,
   AD_VISIT_STARS,
   BILLBOARD,
+  FANSCOUT_PROMOS,
   adRewardsAt,
   type AdRewardId,
   BIOME_COUNT,
@@ -990,7 +991,8 @@ function buildWorld(): World {
     secrets.push(spot);
   }
 
-  // Home: flowers around the edges; the hut, the gift chest and the FanScout sign are solid.
+  // Home: flowers around the edges; the hut and the gift chest are solid, and so is the
+  // FanScout sign while its promos are on.
   const rng = mulberry32(90210);
   for (let k = 0; k < 30; k++) {
     const x = 20 + rng() * (WORLD_W - 40);
@@ -1004,7 +1006,7 @@ function buildWorld(): World {
   }
   solids.push({ x: HUT.x, y: HUT.y, r: HUT.r, kind: "bush", seed: -1 });
   solids.push({ x: CHEST.x, y: CHEST.y, r: CHEST.r, kind: "rock", seed: -2 });
-  solids.push({ x: BILLBOARD.x, y: BILLBOARD.y, r: BILLBOARD.r, kind: "rock", seed: -3 });
+  if (FANSCOUT_PROMOS) solids.push({ x: BILLBOARD.x, y: BILLBOARD.y, r: BILLBOARD.r, kind: "rock", seed: -3 });
 
   solids.sort((a, b) => a.y - b.y);
   return { solids, decor, secrets };
@@ -1450,7 +1452,7 @@ export function chestWait(g: Game, now = Date.now()): number {
   return Math.max(0, Math.ceil((g.lastChest + CHEST_MS - now) / 1000));
 }
 
-export const lockedCount = (g: Game) => ACHIEVEMENTS.length - Object.keys(g.ach).length;
+export const lockedCount = (g: Game) => ACHIEVEMENTS.length - earnedCount(Object.keys(g.ach));
 
 /* ---------- Actions ---------- */
 
@@ -1656,6 +1658,7 @@ export function tapWorld(g: Game, x: number, y: number): boolean {
   }
 
   if (
+    FANSCOUT_PROMOS &&
     Math.abs(x - BILLBOARD.x) < BILLBOARD.w / 2 + 10 &&
     y < BILLBOARD.y + 14 &&
     y > BILLBOARD.y - BILLBOARD.h - 44
@@ -3393,8 +3396,11 @@ export function usePower(g: Game): boolean {
   return true;
 }
 
-/** Seconds until the FanScout ad can be watched again (0 = ready). Never offered in Cozy style. */
-export const adWait = (g: Game) => (g.cozy ? Infinity : Math.ceil(g.adCd));
+/** Whether this player is shown FanScout promos at all: never in Cozy style, and never while the switch is off. */
+export const promosOn = (g: Game) => FANSCOUT_PROMOS && !g.cozy;
+
+/** Seconds until the FanScout ad can be watched again (0 = ready). Infinity when it is never offered. */
+export const adWait = (g: Game) => (promosOn(g) ? Math.ceil(g.adCd) : Infinity);
 
 export interface AdResult {
   rewards: AdRewardId[];
