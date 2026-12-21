@@ -55,7 +55,16 @@ const METAL = "#64748b";
 
 export type Overlay =
   | { kind: "none" }
-  | { kind: "place"; type: PieceId; x: number; y: number; ignoreUid?: number; afford?: boolean }
+  | {
+      kind: "place";
+      type: PieceId;
+      x: number;
+      y: number;
+      ignoreUid?: number;
+      afford?: boolean;
+      /** More spots planned at once (touch planting of small pieces). */
+      more?: { x: number; y: number; ok: boolean }[];
+    }
   | { kind: "box"; rect: Rect; uids: number[] }
   | { kind: "path"; x: number; y: number; erase: boolean }
   | { kind: "remove"; uid: number | null }
@@ -2320,16 +2329,18 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
   const ov = o.overlay;
   if (ov.kind === "place") {
     const d = PIECES[ov.type];
-    const ok = canPlace(park, ov.type, ov.x, ov.y, ov.ignoreUid) && ov.afford !== false;
-    ctx.fillStyle = ok ? "rgba(34,197,94,0.35)" : "rgba(239,68,68,0.38)";
-    ctx.strokeStyle = ok ? "#16a34a" : "#dc2626";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(ov.x * s + 1, (ov.y + TOP) * s + 1, d.w * s - 2, d.h * s - 2, s * 0.12);
-    ctx.fill();
-    ctx.setLineDash([s * 0.15, s * 0.1]);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    const spots = [{ x: ov.x, y: ov.y, ok: canPlace(park, ov.type, ov.x, ov.y, ov.ignoreUid) && ov.afford !== false }, ...(ov.more ?? [])];
+    for (const sp of spots) {
+      ctx.fillStyle = sp.ok ? "rgba(34,197,94,0.35)" : "rgba(239,68,68,0.38)";
+      ctx.strokeStyle = sp.ok ? "#16a34a" : "#dc2626";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(sp.x * s + 1, (sp.y + TOP) * s + 1, d.w * s - 2, d.h * s - 2, s * 0.12);
+      ctx.fill();
+      ctx.setLineDash([s * 0.15, s * 0.1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   } else if (ov.kind === "box") {
     const r = ov.rect;
     ctx.fillStyle = "rgba(239,68,68,0.18)";
@@ -2422,6 +2433,7 @@ export function drawScene(ctx: Ctx, park: Park, o: SceneOpts) {
   // Ghost of the piece being placed.
   if (ov.kind === "place") {
     ctx.globalAlpha = 0.7;
+    for (const sp of [...(ov.more ?? [])].sort((a, b) => a.y - b.y)) drawPiece(ctx, ov.type, sp.x, sp.y, s, null, null, t);
     drawPiece(ctx, ov.type, ov.x, ov.y, s, null, null, t);
     ctx.globalAlpha = 1;
   }

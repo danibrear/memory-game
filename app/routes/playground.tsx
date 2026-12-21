@@ -226,7 +226,7 @@ function cx(...parts: (string | false | null | undefined)[]) {
 
 const HINTS: Record<Tool["kind"], string> = {
   look: "Tap a kid to say hi, or tap equipment to upgrade it. Drag to look around, and pinch or use the + and − buttons to zoom.",
-  piece: "Click the grass to build one. Click it again in the tray when you're done.",
+  piece: "Click the grass to build one. Small things like bushes and flowers can be dragged out in a row. Click it again in the tray when you're done.",
   path: "Tap or drag to draw paths for free. Kids love walking on them! To erase a path, use Remove.",
   move: "Tap something to pick it up, then tap where it should go. Moving is free.",
   remove: "Tap something or a path to take it away, or drag a box to clear lots at once. You get half its smiles back.",
@@ -234,7 +234,18 @@ const HINTS: Record<Tool["kind"], string> = {
 };
 
 /** On touch screens there's no hover, so building shows a preview first. */
-const TOUCH_PIECE_HINT = "Tap where it should go to see it there, then press Build. Drag to look around.";
+const TOUCH_PIECE_HINT = "Tap where it should go, then tap it again to build. Drag to look around.";
+const TOUCH_PLANT_HINT = "Tap or drag to plan lots of them, then tap one again (or press Build). Two fingers move the map.";
+
+/** Touch building: where the planned pieces will go, waiting for a second tap or Build. */
+interface Pending {
+  type: PieceId;
+  spots: { x: number; y: number }[];
+}
+/** Small pieces (one tile) can be planned and built many at a time, like paths. */
+const isMulti = (type: PieceId) => PIECES[type].w === 1 && PIECES[type].h === 1;
+const plural = (name: string) => (/s$/.test(name) ? name : /(sh|ch|x)$/.test(name) ? `${name}es` : `${name}s`);
+const MAX_PLANNED = 40;
 
 // ─── Small pieces of UI ───────────────────────────────────────────────────────
 
@@ -316,8 +327,8 @@ export default function PlaygroundPals() {
   /** Last input was a finger or pencil (no hover), so building asks first. */
   const [touchMode, setTouchMode] = useState(false);
   /** Touch building: the spot picked, waiting for Build or Cancel. */
-  const [pending, setPendingState] = useState<{ type: PieceId; x: number; y: number } | null>(null);
-  const pendingRef = useRef<{ type: PieceId; x: number; y: number } | null>(null);
+  const [pending, setPendingState] = useState<Pending | null>(null);
+  const pendingRef = useRef<Pending | null>(null);
   /** Undo history: how the layout looked before each change, and the smiles it cost or paid. */
   const undoRef = useRef<{ layout: Layout; delta: number; label: string }[]>([]);
   const undoStart = useRef<{ layout: Layout; smiles: number; label: string } | null>(null);
@@ -384,8 +395,10 @@ export default function PlaygroundPals() {
     lookFrom: { vx: number; vy: number; panning: boolean } | null;
     pinch: { dist: number; mid: { x: number; y: number }; zoom: number } | null;
     /** Touch building: dragging the preview (ghost) or panning the map. */
-    touchPiece: { vx: number; vy: number; ghost: boolean; offX: number; offY: number; moved: boolean } | null;
-  }>({ down: false, pathMode: null, picked: null, boxFrom: null, lookFrom: null, pinch: null, touchPiece: null });
+    touchPiece: { vx: number; vy: number; ghost: boolean; offX: number; offY: number; moved: boolean; painting: boolean } | null;
+    /** Mouse planting: small pieces built along a drag, like paths. */
+    mousePlant: boolean;
+  }>({ down: false, pathMode: null, picked: null, boxFrom: null, lookFrom: null, pinch: null, touchPiece: null, mousePlant: false });
 
   toolRef.current = tool;
   selectedRef.current = selectedKid;
@@ -444,6 +457,12 @@ export default function PlaygroundPals() {
         callTruck: (k?: VendorKind) => callTruck(park, k),
         loseToys: () => (park.nextLost = park.time),
         build: (type: PieceId, x: number, y: number) => placePiece(park, type, x, y, true),
+        /** Where a tile's center is on screen (client pixels), for tests. */
+        screenOf: (x: number, y: number) => {
+          const r = document.querySelector(".pg-canvas")!.getBoundingClientRect();
+          const c = cellRef.current;
+          return { x: r.left + (x + 0.5) * c - camRef.current.x, y: r.top + (y + 0.5 + TOP) * c - camRef.current.y };
+        },
       };
     }
     setHud({ smiles: park.smiles, kids: park.kids.length, own: park.kids.filter((k) => k.own).length });
@@ -998,50 +1017,118 @@ export default function PlaygroundPals() {
   undoKey.current = undo;
 
   // ── Building ──
-  const buildAt = (type: PieceId, x: number, y: number) => {
+  /** After building: cheer when flowers, bushes or ponds grow together. Returns true if it said something. */
+  const cheerMerge = (type: PieceId, uids: number[]) => {
+    const park = parkRef.current;
+    const merged = MERGED_NAMES[type];
+    if (!park || !merged || !uids.length) return false;
+    const joined = Math.max(...uids.map((u) => groupSize(park, u)));
+    if (joined < 2) return false;
+    sfx.hello();
+    showToast(joined === 2 ? `✨ They grew together into a ${merged}!` : `✨ Your ${merged} grew even bigger! (${joined} joined up)`);
+    return true;
+  };
+
+  /** Build one or more of a piece (one undo step). Stops when the smiles run out. */
+  const buildMany = (type: PieceId, spots: { x: number; y: number }[]) => {
     const park = parkRef.current;
     if (!park) return false;
+    const d = PIECES[type];
     if (!canAfford(park, type)) {
       sfx.nope();
-      showToast(`You need ${PIECES[type].build - park.smiles} more smiles to build a ${PIECES[type].name}.`);
+      showToast(`You need ${d.build - park.smiles} more smiles to build a ${d.name}.`);
       return false;
     }
-    beginUndo(`the ${PIECES[type].name.toLowerCase()}`);
-    const ok = placePiece(park, type, x, y);
+    beginUndo(spots.length > 1 ? `the ${plural(d.name).toLowerCase()}` : `the ${d.name.toLowerCase()}`);
+    const built: number[] = [];
+    let short = 0;
+    for (const sp of spots) {
+      if (!canAfford(park, type)) {
+        short++;
+        continue;
+      }
+      const pc = placePiece(park, type, sp.x, sp.y);
+      if (pc) built.push(pc.uid);
+    }
     commitUndo();
-    if (!ok) {
+    if (!built.length) {
       sfx.nope();
       showToast("That doesn't fit there. Try an open spot!");
       return false;
     }
     sfx.place();
-    // Flowers, bushes and ponds that touch grow into one bigger thing.
-    const merged = MERGED_NAMES[type];
-    const joined = merged ? groupSize(park, ok.uid) : 1;
-    if (merged && joined >= 2) {
-      sfx.hello();
-      showToast(
-        joined === 2 ? `✨ They grew together into a ${merged}!` : `✨ Your ${merged} grew even bigger! (${joined} joined up)`,
-      );
-    }
+    const cheered = cheerMerge(type, built);
+    if (short > 0 && !cheered) showToast(`Built ${built.length}! You need more smiles for the other ${short}.`);
     refreshHud();
     save();
     return true;
   };
+  const buildAt = (type: PieceId, x: number, y: number) => buildMany(type, [{ x, y }]);
 
-  const setPending = (next: { type: PieceId; x: number; y: number } | null) => {
+  /** Mouse planting: build a small piece where the drag goes (one undo step for the whole drag). */
+  const plantedRef = useRef<number[]>([]);
+  const plantWithMouse = (type: PieceId, x: number, y: number) => {
     const park = parkRef.current;
+    if (!park || !canPlace(park, type, x, y)) return;
+    if (!canAfford(park, type)) {
+      if (!plantedRef.current.length) {
+        sfx.nope();
+        showToast(`You need ${PIECES[type].build - park.smiles} more smiles to build a ${PIECES[type].name}.`);
+      }
+      return;
+    }
+    const pc = placePiece(park, type, x, y);
+    if (!pc) return;
+    plantedRef.current.push(pc.uid);
+    sfx.place();
+    refreshHud();
+  };
+
+  const setPending = (next: Pending | null) => {
+    const park = parkRef.current;
+    if (next && !next.spots.length) next = null;
     pendingRef.current = next;
-    setPendingState(next);
-    overlayRef.current =
-      next && park ? { kind: "place", type: next.type, x: next.x, y: next.y, afford: canAfford(park, next.type) } : { kind: "none" };
+    setPendingState(next ? { type: next.type, spots: [...next.spots] } : null);
+    if (!next || !park) {
+      overlayRef.current = { kind: "none" };
+      return;
+    }
+    // Green where it fits and there are smiles for it, red otherwise.
+    let budget = Math.floor(park.smiles / PIECES[next.type].build);
+    const marks = next.spots.map((sp) => {
+      const fits = canPlace(park, next.type, sp.x, sp.y);
+      const ok = fits && budget > 0;
+      if (ok) budget--;
+      return { ...sp, ok };
+    });
+    const [first, ...more] = marks;
+    overlayRef.current = { kind: "place", type: next.type, x: first.x, y: first.y, afford: first.ok || !canPlace(park, next.type, first.x, first.y) ? undefined : false, more };
   };
 
   const confirmPending = () => {
     const pd = pendingRef.current;
     if (!pd) return;
     unlockAudio();
-    if (buildAt(pd.type, pd.x, pd.y)) setPending(null);
+    if (buildMany(pd.type, pd.spots)) setPending(null);
+  };
+
+  /** Which planned spot (if any) a tile is on. Big pieces count the tile above too, where they're drawn. */
+  const pendingSpotAt = (x: number, y: number) => {
+    const pd = pendingRef.current;
+    if (!pd) return -1;
+    const d = PIECES[pd.type];
+    return pd.spots.findIndex((sp) => x >= sp.x && x < sp.x + d.w && y >= sp.y - (d.h > 1 ? 1 : 0) && y < sp.y + d.h);
+  };
+
+  /** Add a spot to the plan for small pieces (skips taken tiles and repeats). */
+  const planSpot = (type: PieceId, x: number, y: number) => {
+    const park = parkRef.current;
+    if (!park || !canPlace(park, type, x, y)) return false;
+    const pd = pendingRef.current;
+    const spots = pd && pd.type === type ? pd.spots : [];
+    if (spots.some((sp) => sp.x === x && sp.y === y) || spots.length >= MAX_PLANNED) return false;
+    setPending({ type, spots: [...spots, { x, y }] });
+    return true;
   };
 
   const updateHover = (p: Hit) => {
@@ -1264,17 +1351,22 @@ export default function PlaygroundPals() {
     if (t.kind === "piece") {
       if (e.pointerType === "mouse") {
         // A mouse shows the preview on hover, so a click builds right away.
+        // Small pieces keep planting along a drag, like paths.
         const a = anchorFor(t.type, p.x, p.y);
-        buildAt(t.type, a.x, a.y);
+        if (isMulti(t.type)) {
+          g.mousePlant = true;
+          beginUndo(`the ${plural(PIECES[t.type].name).toLowerCase()}`);
+          plantWithMouse(t.type, a.x, a.y);
+        } else buildAt(t.type, a.x, a.y);
         updateHover(p);
         return;
       }
-      // Touch: nothing is built on the way down. Grab the preview to drag it,
-      // or lift without moving to put the preview there.
+      // Touch: nothing is built on the way down. Tap the plan again to build
+      // it, grab a single preview to drag it, or drag to plan small pieces.
       const pd = pendingRef.current;
-      const d = PIECES[t.type];
-      const onGhost = !!pd && pd.type === t.type && p.x >= pd.x && p.x < pd.x + d.w && p.y >= pd.y - 1 && p.y < pd.y + d.h;
-      g.touchPiece = { vx: v.vx, vy: v.vy, ghost: onGhost, offX: onGhost ? p.x - pd!.x : 0, offY: onGhost ? p.y - pd!.y : 0, moved: false };
+      const hit = pd && pd.type === t.type ? pendingSpotAt(p.x, p.y) : -1;
+      const spot = hit >= 0 ? pd!.spots[hit] : null;
+      g.touchPiece = { vx: v.vx, vy: v.vy, ghost: hit >= 0, offX: spot ? p.x - spot.x : 0, offY: spot ? p.y - spot.y : 0, moved: false, painting: false };
       return;
     }
     if (t.kind === "path") {
@@ -1345,12 +1437,21 @@ export default function PlaygroundPals() {
       const tl = toolRef.current;
       if (!tp.moved && Math.hypot(v.vx - tp.vx, v.vy - tp.vy) > 8) tp.moved = true;
       if (!tp.moved || tl.kind !== "piece") return;
-      if (tp.ghost) {
+      if (isMulti(tl.type)) {
+        // Small pieces: drag to plan a row of them, like drawing a path.
+        if (!tp.painting) {
+          tp.painting = true;
+          const start = tileAt(tp.vx, tp.vy);
+          planSpot(tl.type, start.x, start.y);
+        }
+        planSpot(tl.type, p.x, p.y);
+      } else if (tp.ghost) {
         // Slide the preview around under the finger.
         const nx = p.x - tp.offX;
         const ny = p.y - tp.offY;
         const pd = pendingRef.current;
-        if (pd && (pd.x !== nx || pd.y !== ny)) setPending({ type: tl.type, x: nx, y: ny });
+        const cur = pd?.spots[0];
+        if (cur && (cur.x !== nx || cur.y !== ny)) setPending({ type: tl.type, spots: [{ x: nx, y: ny }] });
       } else {
         camRef.current = clampCam({ x: camRef.current.x - (v.vx - tp.vx), y: camRef.current.y - (v.vy - tp.vy) }, cellRef.current);
         zoomReady.current = true;
@@ -1360,6 +1461,10 @@ export default function PlaygroundPals() {
       return;
     }
     if (e.pointerType !== "mouse" && t === "piece") return;
+    if (t === "piece" && g.down && g.mousePlant) {
+      const tl = toolRef.current;
+      if (tl.kind === "piece") plantWithMouse(tl.type, p.x, p.y);
+    }
     if (g.down && t === "path") paintPath(p.x, p.y);
     if (t !== "look") updateHover(p);
   };
@@ -1425,13 +1530,30 @@ export default function PlaygroundPals() {
     if (t === "piece" && g.touchPiece) {
       const tl = toolRef.current;
       if (!g.touchPiece.moved && tl.kind === "piece") {
-        sfx.tap();
-        setPending({ type: tl.type, ...anchorFor(tl.type, p.x, p.y) });
+        if (g.touchPiece.ghost) {
+          // Tapping the plan again builds it (so a double tap builds right away).
+          confirmPending();
+        } else if (isMulti(tl.type) && pendingRef.current?.type === tl.type) {
+          sfx.tap();
+          planSpot(tl.type, p.x, p.y);
+        } else {
+          sfx.tap();
+          setPending({ type: tl.type, spots: [anchorFor(tl.type, p.x, p.y)] });
+        }
       }
       g.touchPiece = null;
     }
     if (t === "path" && g.pathMode !== null) {
       commitUndo(false);
+      save();
+    }
+    if (g.mousePlant) {
+      g.mousePlant = false;
+      commitUndo();
+      const tl = toolRef.current;
+      if (tl.kind === "piece" && plantedRef.current.length) cheerMerge(tl.type, plantedRef.current);
+      plantedRef.current = [];
+      refreshHud();
       save();
     }
     g.down = false;
@@ -1737,27 +1859,39 @@ export default function PlaygroundPals() {
               </div>
             ) : (
               tool.kind !== "look" &&
-              !pending && <div className="pg-tip">{tool.kind === "piece" && touchMode ? TOUCH_PIECE_HINT : HINTS[tool.kind]}</div>
+              !pending && (
+                <div className="pg-tip">
+                  {tool.kind === "piece" && touchMode ? (isMulti(tool.type) ? TOUCH_PLANT_HINT : TOUCH_PIECE_HINT) : HINTS[tool.kind]}
+                </div>
+              )
             )}
-            {pending && park && (
-              <div className="pg-confirm" role="group" aria-label="Build here?">
-                <span className="pg-confirm-text">
-                  {canPlace(park, pending.type, pending.x, pending.y)
-                    ? `Build the ${PIECES[pending.type].name} here?`
-                    : "That doesn't fit there. Drag it to an open spot!"}
-                </span>
-                <KitButton variant="neutral" size="sm" icon={faXmark} onClick={() => setPending(null)}>
-                  Cancel
-                </KitButton>
-                <KitButton
-                  size="sm"
-                  icon={faCheck}
-                  disabled={!canPlace(park, pending.type, pending.x, pending.y) || hud.smiles < PIECES[pending.type].build}
-                  onClick={confirmPending}>
-                  Build · {PIECES[pending.type].build} 😊
-                </KitButton>
-              </div>
-            )}
+            {pending &&
+              park &&
+              (() => {
+                const d = PIECES[pending.type];
+                const fits = pending.spots.filter((sp) => canPlace(park, pending.type, sp.x, sp.y)).length;
+                const many = pending.spots.length > 1;
+                const text = !fits
+                  ? many
+                    ? "Those spots are taken. Try open grass!"
+                    : "That doesn't fit there. Drag it to an open spot!"
+                  : many
+                    ? `Build ${fits} ${plural(d.name).toLowerCase()}? Tap one again.`
+                    : `Build the ${d.name} here? Tap it again.`;
+                // Keep the bar out of the way: move it to the top when the plan is low on screen.
+                const low = pending.spots.some((sp) => (sp.y + TOP + d.h) * cell - camRef.current.y > viewRef.current.h - 90);
+                return (
+                  <div className={cx("pg-confirm", low && "is-top")} role="group" aria-label="Build here?">
+                    <span className="pg-confirm-text">{text}</span>
+                    <KitButton variant="neutral" size="sm" icon={faXmark} onClick={() => setPending(null)}>
+                      Cancel
+                    </KitButton>
+                    <KitButton size="sm" icon={faCheck} disabled={!fits || hud.smiles < d.build} onClick={confirmPending}>
+                      Build · {fits * d.build || d.build} 😊
+                    </KitButton>
+                  </div>
+                );
+              })()}
             {selPiece && (
               <div className="pg-kidcard pg-piececard" key={`${selPiece.uid}-${selPiece.level}`}>
                 <div className="pg-kidcard-portrait is-piece">

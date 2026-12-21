@@ -1762,3 +1762,11 @@
 .pg-piececard .pg-kidcard-actions .dg-btn {
   white-space: nowrap;
 }
+.pg-confirm.is-top {
+  bottom: auto;
+  top: 12px;
+}
+.pg-confirm .dg-btn {
+  white-space: nowrap;
+  flex: none;
+}
