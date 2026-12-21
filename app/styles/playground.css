@@ -1,0 +1,532 @@
+/* =====================================================================
+ * Playground Pals (pg-*)
+ * The park is one canvas; the HUD, tools and build tray are DOM.
+ * ===================================================================== */
+
+.pg-play {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 10px 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pg-how {
+  margin: 0;
+  padding-left: 1.3em;
+  list-style: decimal;
+  text-align: left;
+  line-height: 1.55;
+}
+.pg-how li::marker {
+  font-family: var(--dg-display);
+  font-weight: 700;
+  color: var(--g-to);
+}
+
+/* ---------- HUD ---------- */
+
+.pg-hud {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pg-name {
+  flex: 1;
+  min-width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--dg-display);
+  font-weight: 600;
+  font-size: 1.1rem;
+  text-align: left;
+  cursor: pointer;
+}
+.pg-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pg-name svg {
+  font-size: 0.75rem;
+  color: var(--dg-muted);
+}
+.pg-name:hover,
+.pg-name:focus-visible {
+  background: var(--dg-surface-2);
+}
+
+/* ---------- Park ---------- */
+
+.pg-board-box {
+  display: flex;
+  justify-content: center;
+}
+.pg-board {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 4px #ffffff,
+    0 0 0 6px color-mix(in srgb, var(--g-to) 35%, transparent),
+    0 14px 30px -14px rgba(30, 60, 20, 0.5);
+}
+.pg-canvas {
+  display: block;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.pg-canvas.is-look {
+  cursor: pointer;
+}
+.pg-canvas.is-piece,
+.pg-canvas.is-path {
+  cursor: crosshair;
+}
+.pg-canvas.is-move {
+  cursor: grab;
+}
+.pg-canvas.is-remove {
+  cursor: not-allowed;
+}
+
+.pg-toast {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(29, 22, 56, 0.88);
+  color: #fff;
+  font-family: var(--dg-display);
+  font-weight: 500;
+  font-size: 0.98rem;
+  text-align: center;
+  pointer-events: none;
+  animation: pg-toast-in 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes pg-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.92);
+  }
+}
+
+/* Info card for the kid you tapped. */
+.pg-kidcard {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(420px, calc(100% - 24px));
+  padding: 8px 10px 8px 8px;
+  border-radius: 18px;
+  background: var(--dg-surface);
+  color: var(--dg-ink);
+  box-shadow: var(--dg-lift), 0 0 0 1px var(--dg-border);
+  animation: pg-toast-in 0.25s ease-out;
+}
+.pg-kidcard-portrait {
+  flex: none;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #bfe6ff, #a7e08a);
+}
+.pg-kidcard-portrait canvas {
+  display: block;
+}
+.pg-kidcard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.pg-kidcard-body strong {
+  font-family: var(--dg-display);
+  font-size: 1.1rem;
+  line-height: 1.1;
+}
+.pg-kidcard-doing {
+  font-size: 0.85rem;
+  color: var(--dg-muted);
+}
+.pg-kidcard-fav {
+  font-size: 0.82rem;
+}
+.pg-kidcard-fav svg {
+  color: #ec4899;
+}
+.pg-kidcard-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.pg-energy {
+  display: block;
+  width: 120px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dg-surface-2);
+  overflow: hidden;
+}
+.pg-energy i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #f97316, #facc15, #22c55e);
+  transition: width 0.4s ease;
+}
+
+/* ---------- Tools ---------- */
+
+.pg-tools {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pg-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--dg-border);
+  background: var(--dg-surface);
+  color: inherit;
+  font-family: var(--dg-display);
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+  box-shadow: 0 2px 0 var(--dg-border);
+  transition:
+    transform 0.12s ease,
+    background 0.15s ease;
+}
+.pg-tool svg {
+  color: var(--g-to);
+}
+.pg-tool:hover {
+  transform: translateY(-1px);
+}
+.pg-tool.is-on {
+  background: linear-gradient(180deg, var(--g-from), var(--g-to));
+  color: #fff;
+  border-color: transparent;
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--g-to) 68%, black);
+}
+.pg-tool.is-on svg {
+  color: #fff;
+}
+.pg-tool:focus-visible,
+.pg-item:focus-visible,
+.pg-fav:focus-visible,
+.pg-swatch:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--g-to) 55%, transparent);
+  outline-offset: 2px;
+}
+
+/* ---------- Build tray ---------- */
+
+.pg-tray {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 4px 10px;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+.pg-tray::before,
+.pg-tray::after {
+  /* Centre the items when they fit, without clipping the first one when they don't. */
+  content: "";
+  margin: auto;
+}
+.pg-item {
+  position: relative;
+  flex: none;
+  width: 86px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px 8px;
+  border-radius: 16px;
+  border: 2px solid transparent;
+  background: var(--dg-surface);
+  color: inherit;
+  box-shadow: 0 2px 0 var(--dg-border), 0 0 0 1px var(--dg-border);
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition:
+    transform 0.12s ease,
+    border-color 0.15s ease;
+}
+.pg-item:hover {
+  transform: translateY(-2px);
+}
+.pg-item canvas {
+  display: block;
+}
+.pg-item-name {
+  font-family: var(--dg-display);
+  font-weight: 600;
+  font-size: 0.8rem;
+  line-height: 1.1;
+  text-align: center;
+}
+.pg-item.is-on {
+  border-color: var(--item);
+  background: color-mix(in srgb, var(--item) 14%, var(--dg-surface));
+  transform: translateY(-3px);
+}
+.pg-item.is-locked canvas {
+  filter: grayscale(0.9) opacity(0.55);
+}
+.pg-item.is-locked .pg-item-name {
+  color: var(--dg-muted);
+}
+.pg-item-cost {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--dg-surface-2);
+  font-family: var(--dg-display);
+  font-weight: 600;
+  font-size: 0.72rem;
+}
+.pg-item.is-ready {
+  border-color: #f59e0b;
+  animation: pg-ready 1.6s ease-in-out infinite;
+}
+.pg-item.is-ready canvas {
+  filter: none;
+}
+.pg-item.is-ready .pg-item-cost {
+  background: #f59e0b;
+  color: #fff;
+}
+@keyframes pg-ready {
+  50% {
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25);
+  }
+}
+
+.pg-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 0.92rem;
+  color: var(--dg-muted);
+}
+.pg-sub {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .pg-sub {
+    display: none;
+  }
+}
+
+/* ---------- Dialogs ---------- */
+
+.pg-creator.dg-dialog {
+  max-width: 640px !important;
+  width: calc(100% - 24px);
+}
+.pg-creator-body {
+  display: flex;
+  gap: 18px;
+  text-align: left;
+  width: 100%;
+}
+@media (max-width: 560px) {
+  .pg-creator-body {
+    flex-direction: column;
+    align-items: center;
+  }
+}
+.pg-creator-preview {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.pg-creator-preview canvas {
+  display: block;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #bfe6ff 0%, #bfe6ff 62%, #a7e08a 62%);
+}
+.pg-creator-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pg-creator-actions {
+  margin-top: 18px;
+}
+.pg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pg-field-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dg-muted);
+}
+.pg-field .dg-seg {
+  flex-wrap: wrap;
+}
+.pg-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pg-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid rgba(0, 0, 0, 0.12);
+  background: var(--sw);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.pg-swatch:hover {
+  transform: scale(1.08);
+}
+.pg-swatch.is-on {
+  box-shadow:
+    0 0 0 3px var(--dg-surface),
+    0 0 0 5px var(--g-to);
+}
+.pg-favs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pg-fav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px 2px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--dg-border);
+  background: var(--dg-surface);
+  color: inherit;
+  font-family: var(--dg-display);
+  font-weight: 500;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.pg-fav canvas {
+  display: block;
+}
+.pg-fav.is-on {
+  border-color: #ec4899;
+  background: color-mix(in srgb, #ec4899 14%, var(--dg-surface));
+}
+
+.pg-unlock-art {
+  display: flex;
+  justify-content: center;
+  margin: 4px 0 8px;
+}
+.pg-dialog-text {
+  margin: 0 0 16px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-item.is-ready,
+  .pg-toast,
+  .pg-kidcard {
+    animation: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .pg-tools {
+    gap: 6px;
+  }
+  .pg-tool {
+    padding: 7px 11px;
+    gap: 6px;
+    font-size: 0.86rem;
+  }
+}
+
+/* ---------- Zoom & prices ---------- */
+
+.pg-zoom {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pg-zoom button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #1d1638;
+  font-size: 1rem;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.15);
+  cursor: pointer;
+}
+.pg-zoom button:hover:not(:disabled) {
+  background: #fff;
+}
+.pg-zoom button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pg-zoom button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--g-to) 55%, transparent);
+  outline-offset: 2px;
+}
+.pg-item-price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  font-family: var(--dg-display);
+  font-weight: 600;
+  font-size: 0.74rem;
+}
+.pg-item.is-poor canvas {
+  opacity: 0.55;
+}
+.pg-item.is-poor .pg-item-price {
+  background: var(--dg-surface-2);
+  color: var(--dg-muted);
+}

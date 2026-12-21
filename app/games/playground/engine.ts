@@ -1,0 +1,1357 @@
+// ─── Playground Pals: pure game logic (no DOM) ───────────────────────────────
+//
+// The park is a COLS x ROWS tile grid. Pieces of equipment cover rectangles of
+// tiles and block walking; painted paths are cheaper to walk on. Kids are
+// little state machines:
+//
+//   enter → choose → walk → (queue) → board → (wait) → play → choose … → leave
+//
+// Positions are in tile units (x right, y down, z up). A kid's (x, y) is the
+// spot under their feet; z lifts them off the ground (ladders, swings…).
+
+import {
+  BASE_VISITORS,
+  COLS,
+  FUN_PER_VISITOR,
+  GATE_INSIDE,
+  GATE_OUTSIDE,
+  GATE_TILES,
+  HAIR_COLORS,
+  HAIR_STYLES,
+  MAX_KIDS,
+  OFFLINE_CAP_MIN,
+  OFFLINE_SMILES_PER_PIECE_MIN,
+  PANTS_COLORS,
+  PATH_COST,
+  PIECES,
+  PIECE_ORDER,
+  QUEUE_MAX,
+  REFUND,
+  START_SMILES,
+  ROWS,
+  SHIRT_COLORS,
+  SKIN_TONES,
+  VISITOR_NAMES,
+  VISITOR_SPAWN_MS,
+  WAIT_FOR_PARTNER_MS,
+  WALK_SPEED,
+  type KidLook,
+  type PieceId,
+} from "./config";
+
+// ─── Randomness (swappable for tests) ─────────────────────────────────────────
+
+let rand: () => number = Math.random;
+export function setRandom(fn: () => number) {
+  rand = fn;
+}
+const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)];
+const between = (a: number, b: number) => a + rand() * (b - a);
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export interface Piece {
+  uid: number;
+  type: PieceId;
+  /** Top-left tile. */
+  x: number;
+  y: number;
+  /** Kid id in each seat, or null. */
+  users: (number | null)[];
+  /** Kids waiting in line, front first. */
+  queue: number[];
+  /** Spin angle for the merry-go-round. */
+  spin: number;
+}
+
+export type Pose =
+  | "stand"
+  | "walk"
+  | "climb"
+  | "slide"
+  | "sit"
+  | "swing"
+  | "dig"
+  | "bounce"
+  | "hang"
+  | "drink"
+  | "jump"
+  | "wave";
+
+/** Motion layered on top of a hold: swinging, bouncing, spinning… */
+export type Osc = "swing" | "seesaw" | "spring" | "merry" | "dig" | "tire" | "trampoline";
+
+export interface Frame {
+  x: number;
+  y: number;
+  z: number;
+  /** Time this frame is reached, in ms from the start of the sequence. */
+  at: number;
+  pose: Pose;
+  osc?: Osc;
+}
+
+export type KidState =
+  | "enter"
+  | "choose"
+  | "walk"
+  | "queue"
+  | "board"
+  | "wait"
+  | "play"
+  | "idle"
+  | "leave"
+  | "exit"
+  | "gone";
+
+type AfterWalk = "play" | "queue" | "idle" | "leave";
+
+export interface Kid {
+  id: number;
+  name: string;
+  look: KidLook;
+  /** Made by the player (kept in the save, never leaves on their own). */
+  own: boolean;
+  favorite: PieceId | null;
+  x: number;
+  y: number;
+  z: number;
+  pose: Pose;
+  facing: 1 | -1;
+  state: KidState;
+  /** ms spent in the current state. */
+  timer: number;
+  /** ms to stay idle. */
+  idleFor: number;
+  path: Pt[];
+  pathVersion: number;
+  afterWalk: AfterWalk | null;
+  target: { uid: number; slot: number } | null;
+  frames: Frame[] | null;
+  frameT: number;
+  energy: number;
+  plays: number;
+  maxPlays: number;
+  recent: PieceId[];
+  bubble: { text: string; ms: number } | null;
+  speed: number;
+  /** Walk-cycle clock. */
+  anim: number;
+  seed: number;
+  /** What they're up to, for the info card. */
+  doing: string;
+}
+
+export interface Floater {
+  x: number;
+  y: number;
+  z: number;
+  text: string;
+  ms: number;
+}
+
+export interface Park {
+  pieces: Piece[];
+  /** 1 where a path is painted, indexed y * COLS + x. */
+  paths: number[];
+  kids: Kid[];
+  smiles: number;
+  totalSmiles: number;
+  totalPlays: number;
+  unlocked: PieceId[];
+  nextUid: number;
+  nextKidId: number;
+  spawnT: number;
+  /** Bumped on every build change, so walking kids re-plan. */
+  version: number;
+  time: number;
+  floaters: Floater[];
+  /** Tile → piece uid (0 = free). Rebuilt from `pieces`. */
+  occ: Int32Array;
+}
+
+export interface StepEvents {
+  smiles: number;
+  plays: number;
+  arrived: Kid[];
+  left: number;
+  unlockable: boolean;
+}
+
+// ─── Grid helpers ─────────────────────────────────────────────────────────────
+
+const idx = (x: number, y: number) => y * COLS + x;
+export const inBounds = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+const isGate = (x: number, y: number) => GATE_TILES.some(([gx, gy]) => gx === x && gy === y);
+
+export function rebuildOcc(park: Park) {
+  park.occ.fill(0);
+  for (const p of park.pieces) {
+    const d = PIECES[p.type];
+    for (let y = p.y; y < p.y + d.h; y++)
+      for (let x = p.x; x < p.x + d.w; x++) if (inBounds(x, y)) park.occ[idx(x, y)] = p.uid;
+  }
+}
+
+export const walkable = (park: Park, x: number, y: number) =>
+  inBounds(x, y) && park.occ[idx(x, y)] === 0;
+
+export function pieceAt(park: Park, x: number, y: number): Piece | null {
+  if (!inBounds(x, y)) return null;
+  const uid = park.occ[idx(x, y)];
+  return uid ? (park.pieces.find((p) => p.uid === uid) ?? null) : null;
+}
+
+export const pieceByUid = (park: Park, uid: number) => park.pieces.find((p) => p.uid === uid) ?? null;
+export const kidById = (park: Park, id: number) => park.kids.find((k) => k.id === id) ?? null;
+
+// ─── Path finding (A*, 8 directions, no corner cutting) ──────────────────────
+
+const DIRS: [number, number][] = [
+  [1, 0], [-1, 0], [0, 1], [0, -1],
+  [1, 1], [1, -1], [-1, 1], [-1, -1],
+];
+
+/** Tile path from `from` to `to` (inclusive of `to`, exclusive of `from`). */
+export function findPath(park: Park, from: Pt, to: Pt): Pt[] | null {
+  if (!walkable(park, to.x, to.y)) return null;
+  if (from.x === to.x && from.y === to.y) return [];
+  const N = COLS * ROWS;
+  const g = new Float32Array(N).fill(Infinity);
+  const came = new Int32Array(N).fill(-1);
+  const closed = new Uint8Array(N);
+  const open: number[] = [];
+  const f = new Float32Array(N).fill(Infinity);
+  const h = (x: number, y: number) => {
+    const dx = Math.abs(x - to.x);
+    const dy = Math.abs(y - to.y);
+    return (Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy)) * PATH_COST;
+  };
+  const start = idx(from.x, from.y);
+  g[start] = 0;
+  f[start] = h(from.x, from.y);
+  open.push(start);
+  const goal = idx(to.x, to.y);
+
+  while (open.length) {
+    // Small grid: a linear scan beats a heap here.
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if (f[open[i]] < f[open[bi]]) bi = i;
+    const cur = open[bi];
+    open[bi] = open[open.length - 1];
+    open.pop();
+    if (cur === goal) break;
+    if (closed[cur]) continue;
+    closed[cur] = 1;
+    const cx = cur % COLS;
+    const cy = (cur - cx) / COLS;
+    for (const [dx, dy] of DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (!walkable(park, nx, ny)) continue;
+      if (dx && dy && (!walkable(park, cx + dx, cy) || !walkable(park, cx, cy + dy))) continue;
+      const ni = idx(nx, ny);
+      if (closed[ni]) continue;
+      const tileCost = park.paths[ni] ? PATH_COST : 1;
+      const ng = g[cur] + tileCost * (dx && dy ? Math.SQRT2 : 1);
+      if (ng < g[ni]) {
+        g[ni] = ng;
+        f[ni] = ng + h(nx, ny);
+        came[ni] = cur;
+        open.push(ni);
+      }
+    }
+  }
+  if (came[goal] === -1) return null;
+  const out: Pt[] = [];
+  for (let c = goal; c !== start; c = came[c]) {
+    const x = c % COLS;
+    out.push({ x, y: (c - x) / COLS });
+  }
+  return out.reverse();
+}
+
+// ─── Building ─────────────────────────────────────────────────────────────────
+
+export function canPlace(park: Park, type: PieceId, x: number, y: number, ignoreUid = 0) {
+  const d = PIECES[type];
+  for (let ty = y; ty < y + d.h; ty++)
+    for (let tx = x; tx < x + d.w; tx++) {
+      if (!inBounds(tx, ty) || isGate(tx, ty)) return false;
+      const o = park.occ[idx(tx, ty)];
+      if (o && o !== ignoreUid) return false;
+    }
+  return true;
+}
+
+export const isUnlocked = (park: Park, type: PieceId) =>
+  PIECES[type].cost === 0 || park.unlocked.includes(type);
+
+/** Spend smiles to unlock a piece. */
+export function unlock(park: Park, type: PieceId): boolean {
+  if (isUnlocked(park, type) || park.smiles < PIECES[type].cost) return false;
+  park.smiles -= PIECES[type].cost;
+  park.unlocked.push(type);
+  return true;
+}
+
+function afterBuild(park: Park) {
+  rebuildOcc(park);
+  park.version++;
+  // Anyone standing where something now sits hops to the nearest free tile.
+  for (const k of park.kids) {
+    if (k.state === "enter" || k.state === "exit" || k.state === "gone") continue;
+    if (k.state === "board" || k.state === "wait" || k.state === "play") continue;
+    const tx = Math.floor(k.x);
+    const ty = Math.floor(k.y);
+    if (!walkable(park, tx, ty)) {
+      const free = nearestWalkable(park, tx, ty);
+      if (free) {
+        k.x = free.x + 0.5;
+        k.y = free.y + 0.5;
+      }
+    }
+  }
+}
+
+export const canAfford = (park: Park, type: PieceId) => park.smiles >= PIECES[type].build;
+
+/** Build a piece. Costs its build price unless `free` (used for the starter park). */
+export function placePiece(park: Park, type: PieceId, x: number, y: number, free = false): Piece | null {
+  if (!isUnlocked(park, type) || !canPlace(park, type, x, y)) return null;
+  const d = PIECES[type];
+  if (!free) {
+    if (park.smiles < d.build) return null;
+    park.smiles -= d.build;
+  }
+  const piece: Piece = {
+    uid: park.nextUid++,
+    type,
+    x,
+    y,
+    users: Array.from({ length: d.capacity }, () => null),
+    queue: [],
+    spin: 0,
+  };
+  park.pieces.push(piece);
+  // Paths under equipment are hidden; clear them so the floor stays tidy.
+  for (let ty = y; ty < y + d.h; ty++) for (let tx = x; tx < x + d.w; tx++) park.paths[idx(tx, ty)] = 0;
+  afterBuild(park);
+  return piece;
+}
+
+/** Send everyone using or waiting for a piece back to choosing. */
+function evict(park: Park, piece: Piece) {
+  const ids = [...piece.users.filter((u): u is number => u !== null), ...piece.queue];
+  piece.users.fill(null);
+  piece.queue = [];
+  for (const id of ids) {
+    const k = kidById(park, id);
+    if (!k) continue;
+    k.target = null;
+    k.frames = null;
+    k.z = 0;
+    k.afterWalk = null;
+    setState(k, "choose");
+  }
+}
+
+export const refundFor = (type: PieceId) => Math.floor(PIECES[type].build * REFUND);
+
+/** Take a piece away and give back part of its cost. Returns the refund, or -1. */
+export function removePiece(park: Park, uid: number): number {
+  const piece = pieceByUid(park, uid);
+  if (!piece) return -1;
+  evict(park, piece);
+  park.pieces = park.pieces.filter((p) => p !== piece);
+  const back = refundFor(piece.type);
+  park.smiles += back;
+  afterBuild(park);
+  return back;
+}
+
+export interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Normalised, inclusive tile rectangle between two corners. */
+export const rectOf = (a: Pt, b: Pt): Rect => ({
+  x0: Math.max(0, Math.min(a.x, b.x)),
+  y0: Math.max(0, Math.min(a.y, b.y)),
+  x1: Math.min(COLS - 1, Math.max(a.x, b.x)),
+  y1: Math.min(ROWS - 1, Math.max(a.y, b.y)),
+});
+
+/** Everything a removal box would take away: pieces touching it and path tiles in it. */
+export function inRect(park: Park, r: Rect) {
+  const pieces = park.pieces.filter((p) => {
+    const d = PIECES[p.type];
+    return p.x <= r.x1 && p.x + d.w - 1 >= r.x0 && p.y <= r.y1 && p.y + d.h - 1 >= r.y0;
+  });
+  let paths = 0;
+  for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) paths += park.paths[idx(x, y)];
+  const refund = pieces.reduce((sum, p) => sum + refundFor(p.type), 0);
+  return { pieces, paths, refund };
+}
+
+/** Clear a whole box at once. Returns what was removed. */
+export function removeInRect(park: Park, r: Rect) {
+  const found = inRect(park, r);
+  for (const p of found.pieces) {
+    evict(park, p);
+    park.smiles += refundFor(p.type);
+  }
+  const gone = new Set(found.pieces);
+  park.pieces = park.pieces.filter((p) => !gone.has(p));
+  for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) park.paths[idx(x, y)] = 0;
+  afterBuild(park);
+  return found;
+}
+
+export function movePiece(park: Park, uid: number, x: number, y: number): boolean {
+  const piece = pieceByUid(park, uid);
+  if (!piece || !canPlace(park, piece.type, x, y, uid)) return false;
+  evict(park, piece);
+  piece.x = x;
+  piece.y = y;
+  const d = PIECES[piece.type];
+  for (let ty = y; ty < y + d.h; ty++) for (let tx = x; tx < x + d.w; tx++) park.paths[idx(tx, ty)] = 0;
+  afterBuild(park);
+  return true;
+}
+
+/** Paint (on = true) or erase a path tile. Returns true if it changed. */
+export function setPath(park: Park, x: number, y: number, on: boolean): boolean {
+  if (!inBounds(x, y) || park.occ[idx(x, y)]) return false;
+  const v = on ? 1 : 0;
+  if (park.paths[idx(x, y)] === v) return false;
+  park.paths[idx(x, y)] = v;
+  park.version++;
+  return true;
+}
+
+export function funRating(park: Park) {
+  return park.pieces.reduce((sum, p) => sum + PIECES[p.type].fun, 0);
+}
+
+export const maxVisitors = (park: Park) =>
+  Math.min(MAX_KIDS, BASE_VISITORS + Math.floor(funRating(park) / FUN_PER_VISITOR));
+
+// ─── Kids ─────────────────────────────────────────────────────────────────────
+
+export function randomLook(): KidLook {
+  return {
+    skin: pick(SKIN_TONES),
+    hair: pick(HAIR_COLORS.slice(0, 5)),
+    hairStyle: pick(HAIR_STYLES).id,
+    shirt: pick(SHIRT_COLORS),
+    pants: pick(PANTS_COLORS),
+  };
+}
+
+function setState(k: Kid, s: KidState) {
+  k.state = s;
+  k.timer = 0;
+}
+
+function say(k: Kid, text: string, ms = 1700) {
+  k.bubble = { text, ms };
+}
+
+export function addKid(
+  park: Park,
+  o: { name: string; look: KidLook; favorite?: PieceId | null; own: boolean; id?: number; inside?: boolean },
+): Kid {
+  const id = o.id ?? park.nextKidId++;
+  park.nextKidId = Math.max(park.nextKidId, id + 1);
+  const kid: Kid = {
+    id,
+    name: o.name,
+    look: o.look,
+    own: o.own,
+    favorite: o.favorite ?? null,
+    x: GATE_OUTSIDE.x + between(-0.3, 0.3),
+    y: GATE_OUTSIDE.y,
+    z: 0,
+    pose: "walk",
+    facing: 1,
+    state: "enter",
+    timer: 0,
+    idleFor: 0,
+    path: [],
+    pathVersion: park.version,
+    afterWalk: null,
+    target: null,
+    frames: null,
+    frameT: 0,
+    energy: o.own ? 1 : between(0.7, 1),
+    plays: 0,
+    maxPlays: o.own ? Infinity : Math.floor(between(4, 10)),
+    recent: [],
+    bubble: null,
+    speed: WALK_SPEED * between(0.85, 1.15),
+    anim: rand() * 10,
+    seed: rand() * 1000,
+    doing: "Arriving",
+  };
+  if (o.inside) {
+    const spot = randomWalkable(park);
+    if (spot) {
+      kid.x = spot.x + 0.5;
+      kid.y = spot.y + 0.5;
+      setState(kid, "choose");
+    }
+  }
+  park.kids.push(kid);
+  return kid;
+}
+
+export function spawnVisitor(park: Park): Kid {
+  const used = new Set(park.kids.map((k) => k.name));
+  const names = VISITOR_NAMES.filter((n) => !used.has(n));
+  return addKid(park, {
+    name: pick(names.length ? names : VISITOR_NAMES),
+    look: randomLook(),
+    favorite: rand() < 0.6 ? pick(PIECE_ORDER.filter((t) => PIECES[t].kind === "play")) : null,
+    own: false,
+  });
+}
+
+/** Send a kid home through the gate. */
+export function sendHome(park: Park, id: number) {
+  const k = kidById(park, id);
+  if (!k || k.state === "exit" || k.state === "gone") return;
+  releaseKid(park, k);
+  k.own = false; // so they don't come back from the save
+  say(k, "👋");
+  goLeave(park, k);
+}
+
+function releaseKid(park: Park, k: Kid) {
+  if (k.target) {
+    const p = pieceByUid(park, k.target.uid);
+    if (p) {
+      p.users = p.users.map((u) => (u === k.id ? null : u));
+      p.queue = p.queue.filter((q) => q !== k.id);
+    }
+  }
+  k.target = null;
+  k.frames = null;
+  k.z = 0;
+}
+
+function nearestWalkable(park: Park, x: number, y: number): Pt | null {
+  for (let r = 0; r < Math.max(COLS, ROWS); r++)
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        if (walkable(park, x + dx, y + dy)) return { x: x + dx, y: y + dy };
+      }
+  return null;
+}
+
+function randomWalkable(park: Park, near?: Pt, radius = 4): Pt | null {
+  for (let i = 0; i < 30; i++) {
+    const x = near ? Math.round(near.x + between(-radius, radius)) : Math.floor(rand() * COLS);
+    const y = near ? Math.round(near.y + between(-radius, radius)) : Math.floor(rand() * (ROWS - 1));
+    if (walkable(park, x, y)) return { x, y };
+  }
+  return null;
+}
+
+const tileOf = (k: Kid): Pt => ({
+  x: Math.min(COLS - 1, Math.max(0, Math.floor(k.x))),
+  y: Math.min(ROWS - 1, Math.max(0, Math.floor(k.y))),
+});
+
+/** Walkable tiles hugging a piece, nearest to `toward` first. */
+function edgeTiles(park: Park, piece: Piece, toward: Pt): Pt[] {
+  const d = PIECES[piece.type];
+  const out: Pt[] = [];
+  for (let x = piece.x - 1; x <= piece.x + d.w; x++)
+    for (let y = piece.y - 1; y <= piece.y + d.h; y++) {
+      const inside = x >= piece.x && x < piece.x + d.w && y >= piece.y && y < piece.y + d.h;
+      const corner = (x === piece.x - 1 || x === piece.x + d.w) && (y === piece.y - 1 || y === piece.y + d.h);
+      if (!inside && !corner && walkable(park, x, y)) out.push({ x, y });
+    }
+  const dist = (p: Pt) => Math.hypot(p.x + 0.5 - toward.x, p.y + 0.5 - toward.y);
+  return out.sort((a, b) => dist(a) - dist(b));
+}
+
+// ─── Equipment choreography ───────────────────────────────────────────────────
+
+interface Seat {
+  x: number;
+  y: number;
+  z: number;
+  pose: Pose;
+  osc?: Osc;
+}
+
+/** Where a kid sits on seat-style pieces (local tile coords), or null for routes. */
+function seatOf(piece: Piece, slot: number): Seat | null {
+  switch (piece.type) {
+    case "swings":
+      return { x: 0.9 + slot * 1.2, y: 1.15, z: 0.35, pose: "swing", osc: "swing" };
+    case "seesaw":
+      return { x: slot === 0 ? 0.35 : 2.65, y: 0.6, z: 0.3, pose: "sit", osc: "seesaw" };
+    case "sandbox":
+      return [
+        { x: 0.6, y: 0.75 },
+        { x: 1.4, y: 0.85 },
+        { x: 1.0, y: 1.5 },
+      ].map((p) => ({ ...p, z: 0.05, pose: "dig" as Pose, osc: "dig" as Osc }))[slot];
+    case "bench":
+      return { x: 0.55 + slot * 0.9, y: 0.62, z: 0.28, pose: "sit" };
+    case "spring":
+      return { x: 0.5, y: 0.62, z: 0.35, pose: "bounce", osc: "spring" };
+    case "merry":
+      return { x: 1, y: 1, z: 0.18, pose: "sit", osc: "merry" };
+    case "fountain":
+      return { x: 0.5, y: 1.05, z: 0, pose: "drink" };
+    case "icecream":
+      return { x: 0.5, y: 1.1, z: 0, pose: "drink" };
+    case "tire":
+      return { x: 1, y: 1.1, z: 0.45, pose: "sit", osc: "tire" };
+    case "trampoline":
+      return { x: 0.65 + slot * 0.7, y: 1.05, z: 0.2, pose: "jump", osc: "trampoline" };
+    case "picnic":
+      return [
+        { x: 0.55, y: 0.45 },
+        { x: 1.45, y: 0.45 },
+        { x: 0.55, y: 1.75 },
+        { x: 1.45, y: 1.75 },
+      ].map((p) => ({ ...p, z: 0.3, pose: "sit" as Pose }))[slot];
+    case "playhouse":
+      return [
+        { x: 0.5, y: 1.25, z: 0.55, pose: "wave" as Pose },
+        { x: 1.5, y: 1.25, z: 0.55, pose: "stand" as Pose },
+        { x: 1.0, y: 2.0, z: 0, pose: "wave" as Pose },
+      ][slot];
+    default:
+      return null;
+  }
+}
+
+/** Climbing routes for slide and jungle gym (local tile coords, ms). */
+function routeFor(piece: Piece, dur: number): Frame[] {
+  if (piece.type === "slide") {
+    // Ladder at the back left, platform, chute down the right toward the front.
+    return [
+      { x: 0.55, y: 1.35, z: 0, at: 0, pose: "climb" },
+      { x: 0.55, y: 1.0, z: 1.25, at: dur * 0.32, pose: "climb" },
+      { x: 0.75, y: 0.75, z: 1.4, at: dur * 0.42, pose: "sit" },
+      { x: 1.4, y: 0.9, z: 1.35, at: dur * 0.5, pose: "slide" },
+      { x: 1.45, y: 2.75, z: 0.1, at: dur * 0.82, pose: "slide" },
+      { x: 1.45, y: 3.35, z: 0, at: dur * 0.9, pose: "wave" },
+      { x: 1.45, y: 3.4, z: 0, at: dur, pose: "stand" },
+    ];
+  }
+  if (piece.type === "monkey") {
+    return [
+      { x: 0.15, y: 0.6, z: 0, at: 0, pose: "climb" },
+      { x: 0.15, y: 0.55, z: 0.95, at: dur * 0.18, pose: "hang" },
+      { x: 2.85, y: 0.55, z: 0.95, at: dur * 0.85, pose: "hang" },
+      { x: 2.95, y: 0.6, z: 0, at: dur, pose: "stand" },
+    ];
+  }
+  if (piece.type === "wall") {
+    return [
+      { x: 0.45, y: 1.15, z: 0, at: 0, pose: "climb" },
+      { x: 0.55, y: 1.1, z: 1.45, at: dur * 0.45, pose: "climb" },
+      { x: 1.0, y: 1.1, z: 1.6, at: dur * 0.58, pose: "wave" },
+      { x: 1.45, y: 1.1, z: 1.45, at: dur * 0.65, pose: "climb" },
+      { x: 1.55, y: 1.15, z: 0, at: dur, pose: "stand" },
+    ];
+  }
+  if (piece.type === "hopscotch") {
+    const out: Frame[] = [];
+    const hops = 6;
+    for (let i = 0; i <= hops; i++) {
+      const y = 2.85 - (i / hops) * 2.7;
+      const at = (i / hops) * dur;
+      out.push({ x: 0.5, y, z: 0, at, pose: "jump" });
+      if (i < hops) out.push({ x: 0.5, y: y - 0.22, z: 0.35, at: at + dur / hops / 2, pose: "jump" });
+    }
+    return out;
+  }
+  // Jungle gym: hop between two or three perches, then climb down.
+  const perches = [
+    { x: 0.55, y: 0.75, z: 0.95 },
+    { x: 1.5, y: 0.55, z: 1.55 },
+    { x: 2.45, y: 0.75, z: 0.95 },
+    { x: 0.6, y: 2.2, z: 0.6 },
+    { x: 1.5, y: 1.55, z: 1.9 },
+    { x: 2.4, y: 2.2, z: 0.6 },
+  ];
+  const n = 2 + Math.floor(rand() * 2);
+  const chosen: typeof perches = [];
+  while (chosen.length < n) {
+    const p = pick(perches);
+    if (!chosen.includes(p)) chosen.push(p);
+  }
+  const frames: Frame[] = [];
+  const seg = dur / (n * 2 + 1);
+  let t = 0;
+  for (const p of chosen) {
+    frames.push({ ...p, at: (t += seg), pose: "climb" });
+    frames.push({ ...p, at: (t += seg), pose: p.z > 1.5 ? "wave" : "hang" });
+  }
+  return frames;
+}
+
+/** Where on a piece a kid wants to start (their seat, or the start of the route). */
+function aimFor(p: Piece, slot: number): Pt {
+  const seat = slot >= 0 ? seatOf(p, slot) : null;
+  if (seat) return localToWorld(p, seat);
+  if (p.type === "slide") return localToWorld(p, { x: 0.55, y: 1.6 });
+  const first = slot >= 0 && p.type !== "jungle" ? routeFor(p, 1000)[0] : null;
+  return first ? localToWorld(p, first) : { x: p.x + 0.5, y: p.y + PIECES[p.type].h };
+}
+
+function localToWorld(piece: Piece, p: { x: number; y: number }) {
+  return { x: piece.x + p.x, y: piece.y + p.y };
+}
+
+/** Hop from where the kid stands onto a seat. */
+function boardFrames(k: Kid, piece: Piece, seat: Seat, slot: number): Frame[] {
+  const w = localToWorld(piece, seat);
+  if (seat.osc === "merry") {
+    const o = oscillate(k, piece, "merry", 0, slot);
+    w.x += o.dx;
+    w.y += o.dy;
+  }
+  return [
+    { x: k.x, y: k.y, z: 0, at: 0, pose: "walk" },
+    { x: w.x, y: w.y, z: seat.z, at: 380, pose: seat.pose },
+  ];
+}
+
+function playFrames(k: Kid, piece: Piece, slot: number): Frame[] {
+  const d = PIECES[piece.type];
+  const dur = d.useMs * between(0.85, 1.2);
+  const seat = seatOf(piece, slot);
+  const back = { x: k.x, y: k.y };
+  if (seat) {
+    const w = localToWorld(piece, seat);
+    const exit = piece.type === "fountain" ? back : nearestEdge(piece, w);
+    return [
+      { x: w.x, y: w.y, z: seat.z, at: 0, pose: seat.pose, osc: seat.osc },
+      { x: w.x, y: w.y, z: seat.z, at: dur, pose: seat.pose },
+      { x: exit.x, y: exit.y, z: 0, at: dur + 380, pose: "stand" },
+    ];
+  }
+  const route = routeFor(piece, dur).map((f) => ({ ...f, ...localToWorld(piece, f) }));
+  const first: Frame = { x: back.x, y: back.y, z: 0, at: 0, pose: "walk" };
+  // Shift the route so the first step is a short walk to the ladder.
+  const lead = 450;
+  const shifted = route.map((f) => ({ ...f, at: f.at + lead }));
+  const last = shifted[shifted.length - 1];
+  const out = [first, ...shifted];
+  if (piece.type !== "slide") {
+    const exit = nearestEdge(piece, last);
+    out.push({ x: exit.x, y: exit.y, z: 0, at: last.at + 600, pose: "stand" });
+  }
+  return out;
+}
+
+/** The closest point just outside a piece's footprint. */
+function nearestEdge(piece: Piece, p: Pt): Pt {
+  const d = PIECES[piece.type];
+  const cands = [
+    { x: p.x, y: piece.y - 0.3 },
+    { x: p.x, y: piece.y + d.h + 0.35 },
+    { x: piece.x - 0.35, y: p.y },
+    { x: piece.x + d.w + 0.35, y: p.y },
+  ];
+  return cands.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+}
+
+/** Position, height and pose at time t along a frame list. */
+export function sampleFrames(frames: Frame[], t: number): { x: number; y: number; z: number; pose: Pose; osc?: Osc; done: boolean } {
+  const last = frames[frames.length - 1];
+  if (t >= last.at) return { x: last.x, y: last.y, z: last.z, pose: last.pose, done: true };
+  for (let i = 0; i < frames.length - 1; i++) {
+    const a = frames[i];
+    const b = frames[i + 1];
+    if (t < b.at) {
+      const u = b.at > a.at ? (t - a.at) / (b.at - a.at) : 1;
+      const e = u * u * (3 - 2 * u);
+      // A little hop between perches.
+      const arc = a.pose === "walk" && b.z > 0 ? Math.sin(Math.PI * u) * 0.3 : 0;
+      return {
+        x: a.x + (b.x - a.x) * e,
+        y: a.y + (b.y - a.y) * e,
+        z: a.z + (b.z - a.z) * e + arc,
+        pose: a.pose,
+        osc: a.osc,
+        done: false,
+      };
+    }
+  }
+  return { x: last.x, y: last.y, z: last.z, pose: last.pose, done: true };
+}
+
+/** Extra motion for swinging, bouncing, spinning… in tile units. */
+function oscillate(k: Kid, piece: Piece | null, osc: Osc | undefined, t: number, slot: number) {
+  const s = t / 1000;
+  switch (osc) {
+    case "swing": {
+      const a = Math.sin(s * 3.1 + slot * 1.3);
+      return { dx: 0, dy: a * 0.38, dz: (1 - Math.cos(a * 1.1)) * 0.3 };
+    }
+    case "seesaw":
+      return { dx: 0, dy: 0, dz: (slot === 0 ? 1 : -1) * Math.sin(s * 2.6) * 0.28 + 0.1 };
+    case "spring":
+      return { dx: Math.sin(s * 5) * 0.06, dy: 0, dz: Math.abs(Math.sin(s * 6)) * 0.22 };
+    case "dig":
+      return { dx: 0, dy: Math.sin(s * 9 + k.seed) * 0.03, dz: 0 };
+    case "tire":
+      return { dx: Math.cos(s * 2.2) * 0.32, dy: Math.sin(s * 2.2) * 0.18, dz: Math.abs(Math.cos(s * 2.2)) * 0.12 };
+    case "trampoline":
+      return { dx: 0, dy: 0, dz: Math.abs(Math.sin(s * 3.6 + slot * 1.1)) * 0.95 };
+    case "merry": {
+      if (!piece) return { dx: 0, dy: 0, dz: 0 };
+      const ang = piece.spin + slot * (Math.PI / 2);
+      return { dx: Math.cos(ang) * 0.62, dy: Math.sin(ang) * 0.5, dz: 0 };
+    }
+    default:
+      return { dx: 0, dy: 0, dz: 0 };
+  }
+}
+
+// ─── Kid brain ────────────────────────────────────────────────────────────────
+
+export const THOUGHT: Record<PieceId, string> = {
+  slide: "🛝",
+  swings: "🙌",
+  jungle: "🧗",
+  sandbox: "🏰",
+  seesaw: "⚖️",
+  bench: "😌",
+  spring: "🦆",
+  merry: "🌀",
+  fountain: "💧",
+  tree: "🌳",
+  flowers: "🌸",
+  bush: "🌿",
+  hopscotch: "🦘",
+  lamp: "💡",
+  picnic: "🥪",
+  monkey: "🐒",
+  tire: "🛞",
+  wall: "🧗",
+  icecream: "🍦",
+  trampoline: "🤸",
+  playhouse: "🏠",
+  pond: "🦆",
+};
+
+function goLeave(park: Park, k: Kid) {
+  const gate = { x: Math.floor(GATE_INSIDE.x), y: Math.floor(GATE_INSIDE.y) };
+  const path = findPath(park, tileOf(k), gate) ?? [];
+  k.path = path.map((p) => ({ x: p.x + 0.5, y: p.y + 0.5 }));
+  k.path.push({ x: GATE_INSIDE.x, y: GATE_INSIDE.y });
+  k.pathVersion = park.version;
+  k.afterWalk = "leave";
+  k.doing = "Heading home";
+  setState(k, "walk");
+}
+
+function walkTo(park: Park, k: Kid, tile: Pt, then: AfterWalk, finalPt?: Pt): boolean {
+  const path = findPath(park, tileOf(k), tile);
+  if (!path) return false;
+  k.path = path.map((p) => ({ x: p.x + 0.5, y: p.y + 0.5 }));
+  if (finalPt) k.path.push(finalPt);
+  else if (!k.path.length) k.path.push({ x: tile.x + 0.5, y: tile.y + 0.5 });
+  k.pathVersion = park.version;
+  k.afterWalk = then;
+  setState(k, "walk");
+  return true;
+}
+
+function choose(park: Park, k: Kid) {
+  if (!k.own && (k.plays >= k.maxPlays || k.energy < 0.12)) {
+    say(k, "👋");
+    goLeave(park, k);
+    return;
+  }
+
+  const here = { x: k.x, y: k.y };
+  const tired = k.energy < 0.35;
+  const options: { piece: Piece; score: number; free: number }[] = [];
+  for (const p of park.pieces) {
+    const d = PIECES[p.type];
+    if (!d.capacity) continue;
+    // Rest spots are for tired kids, but treats (like ice cream) tempt anyone.
+    if (d.kind === "rest" && k.energy > 0.7 && d.fun < 1) continue;
+    const free = p.users.indexOf(null);
+    if (free < 0 && p.queue.length >= QUEUE_MAX) continue;
+    const dist = Math.hypot(p.x + d.w / 2 - here.x, p.y + d.h / 2 - here.y);
+    let score =
+      d.kind === "rest"
+        ? (1 - k.energy) * 9 + rand() * 2 + d.fun
+        : d.fun + rand() * 2.5 - (tired ? 3 : 0) + (k.favorite === p.type ? 3 : 0);
+    score -= dist * 0.12;
+    if (k.recent.includes(p.type)) score -= 2.5;
+    if (free < 0) score -= 1.5 * (p.queue.length + 1);
+    // Someone's waiting for a buddy on the seesaw!
+    if (d.minUsers > 1 && p.users.some((u) => u !== null) && free >= 0) score += 3;
+    options.push({ piece: p, score, free });
+  }
+  options.sort((a, b) => b.score - a.score);
+
+  for (const opt of options.slice(0, 4)) {
+    const p = opt.piece;
+    const aim = aimFor(p, opt.free);
+    const edges = edgeTiles(park, p, aim);
+    // Kids who line up stand a little further along the edge.
+    const spot = opt.free >= 0 ? edges[0] : edges[Math.min(edges.length - 1, p.queue.length + 1)];
+    if (!spot) continue;
+    if (!walkTo(park, k, spot, opt.free >= 0 ? "play" : "queue")) continue;
+    if (opt.free >= 0) p.users[opt.free] = k.id;
+    else p.queue.push(k.id);
+    k.target = { uid: p.uid, slot: opt.free };
+    k.doing = opt.free >= 0 ? `Going to the ${PIECES[p.type].name.toLowerCase()}` : `Lining up for the ${PIECES[p.type].name.toLowerCase()}`;
+    if (rand() < 0.4) say(k, THOUGHT[p.type]);
+    return;
+  }
+
+  // Nothing to do (or nothing reachable): wander, and rest on the grass if tired.
+  const spot = randomWalkable(park, tileOf(k), 4);
+  if (spot && walkTo(park, k, spot, "idle")) {
+    k.doing = "Exploring";
+    return;
+  }
+  k.idleFor = between(1200, 2600);
+  k.doing = "Looking around";
+  setState(k, "idle");
+}
+
+function startBoard(park: Park, k: Kid) {
+  const p = k.target ? pieceByUid(park, k.target.uid) : null;
+  if (!p || !k.target || k.target.slot < 0) {
+    setState(k, "choose");
+    return;
+  }
+  const seat = seatOf(p, k.target.slot);
+  k.frames = seat ? boardFrames(k, p, seat, k.target.slot) : [];
+  k.frameT = 0;
+  k.doing = `On the ${PIECES[p.type].name.toLowerCase()}`;
+  setState(k, "board");
+}
+
+function startPlay(park: Park, k: Kid, p: Piece) {
+  k.frames = playFrames(k, p, k.target!.slot);
+  k.frameT = 0;
+  setState(k, "play");
+}
+
+function finishPlay(park: Park, k: Kid, ev: StepEvents) {
+  const p = k.target ? pieceByUid(park, k.target.uid) : null;
+  if (p) {
+    const d = PIECES[p.type];
+    p.users = p.users.map((u) => (u === k.id ? null : u));
+    k.energy = Math.max(0, Math.min(1, k.energy + d.energy));
+    k.recent = [p.type, ...k.recent].slice(0, 2);
+    if (d.kind === "play") {
+      k.plays++;
+      park.totalPlays++;
+      ev.plays++;
+      const gain = d.smiles + (k.favorite === p.type ? 1 : 0);
+      park.smiles += gain;
+      park.totalSmiles += gain;
+      ev.smiles += gain;
+      park.floaters.push({ x: k.x, y: k.y, z: 1.2, text: `+${gain}`, ms: 0 });
+      if (rand() < 0.45) say(k, k.favorite === p.type ? "💖" : pick(["😄", "🤩", "😁", "🥳"]));
+    } else if (p.type === "icecream") {
+      park.smiles += d.smiles;
+      park.totalSmiles += d.smiles;
+      ev.smiles += d.smiles;
+      say(k, "🍦");
+    }
+  }
+  k.target = null;
+  k.frames = null;
+  k.z = 0;
+  k.idleFor = between(300, 900);
+  k.doing = "Deciding what's next";
+  setState(k, "idle");
+}
+
+function moveAlong(k: Kid, dt: number) {
+  const target = k.path[0];
+  if (!target) return true;
+  const dx = target.x - k.x;
+  const dy = target.y - k.y;
+  const dist = Math.hypot(dx, dy);
+  const stepLen = (k.speed * dt) / 1000;
+  if (Math.abs(dx) > 0.02) k.facing = dx > 0 ? 1 : -1;
+  if (dist <= stepLen) {
+    k.x = target.x;
+    k.y = target.y;
+    k.path.shift();
+  } else {
+    k.x += (dx / dist) * stepLen;
+    k.y += (dy / dist) * stepLen;
+  }
+  k.anim += dt / 1000;
+  return k.path.length === 0;
+}
+
+function stepKid(park: Park, k: Kid, dt: number, ev: StepEvents) {
+  k.timer += dt;
+  if (k.bubble) {
+    k.bubble.ms -= dt;
+    if (k.bubble.ms <= 0) k.bubble = null;
+  }
+  k.pose = "stand";
+
+  switch (k.state) {
+    case "enter": {
+      if (!k.path.length) k.path = [{ x: GATE_INSIDE.x + between(-0.4, 0.4), y: GATE_INSIDE.y }];
+      k.pose = "walk";
+      if (moveAlong(k, dt)) {
+        ev.arrived.push(k);
+        if (rand() < 0.5 || k.own) say(k, "👋");
+        setState(k, "choose");
+      }
+      break;
+    }
+    case "choose":
+      choose(park, k);
+      break;
+    case "walk": {
+      if (k.pathVersion !== park.version) {
+        // The park changed under our feet: plan again to the same place.
+        const dest = k.path[k.path.length - 1];
+        const then = k.afterWalk;
+        if (dest && then) {
+          const tile = { x: Math.floor(dest.x), y: Math.floor(dest.y) };
+          const ok = then === "leave" ? (goLeave(park, k), true) : walkTo(park, k, tile, then, dest);
+          if (!ok) {
+            releaseKid(park, k);
+            setState(k, "choose");
+            break;
+          }
+        }
+        k.pathVersion = park.version;
+      }
+      k.pose = "walk";
+      if (moveAlong(k, dt)) {
+        const then = k.afterWalk;
+        k.afterWalk = null;
+        if (then === "play") startBoard(park, k);
+        else if (then === "queue") setState(k, "queue");
+        else if (then === "leave") {
+          k.path = [{ x: GATE_OUTSIDE.x, y: GATE_OUTSIDE.y + 0.4 }];
+          setState(k, "exit");
+        } else {
+          k.idleFor = between(1200, 3200);
+          setState(k, "idle");
+          if (k.energy < 0.25 && k.own) {
+            k.doing = "Resting on the grass";
+            k.idleFor = 4500;
+          }
+          if (rand() < 0.15) say(k, pick(["🎵", "🦋", "🙂", "🐦"]));
+        }
+      }
+      break;
+    }
+    case "queue": {
+      const p = k.target ? pieceByUid(park, k.target.uid) : null;
+      if (!p) {
+        setState(k, "choose");
+        break;
+      }
+      const free = p.users.indexOf(null);
+      if (p.queue[0] === k.id && free >= 0) {
+        p.queue.shift();
+        p.users[free] = k.id;
+        k.target = { uid: p.uid, slot: free };
+        const spot = edgeTiles(park, p, aimFor(p, free))[0];
+        if (!spot || !walkTo(park, k, spot, "play")) startBoard(park, k);
+      } else if (k.timer > 15000) {
+        releaseKid(park, k);
+        say(k, "🤷");
+        setState(k, "choose");
+      }
+      break;
+    }
+    case "board": {
+      k.frameT += dt;
+      const f = k.frames && k.frames.length ? sampleFrames(k.frames, k.frameT) : null;
+      if (f) {
+        k.x = f.x;
+        k.y = f.y;
+        k.z = f.z;
+        k.pose = f.pose;
+      }
+      if (!f || f.done) {
+        const p = k.target ? pieceByUid(park, k.target.uid) : null;
+        if (!p) {
+          releaseKid(park, k);
+          setState(k, "choose");
+          break;
+        }
+        if (PIECES[p.type].minUsers > 1) {
+          k.doing = "Waiting for a buddy";
+          setState(k, "wait");
+        } else startPlay(park, k, p);
+      }
+      break;
+    }
+    case "wait": {
+      const p = k.target ? pieceByUid(park, k.target.uid) : null;
+      if (!p) {
+        releaseKid(park, k);
+        setState(k, "choose");
+        break;
+      }
+      k.pose = "sit";
+      const seat = seatOf(p, k.target!.slot);
+      if (seat) {
+        const w = localToWorld(p, seat);
+        k.x = w.x;
+        k.y = w.y;
+        k.z = seat.z;
+      }
+      const ready = p.users.filter((u): u is number => {
+        if (u === null) return false;
+        return kidById(park, u)?.state === "wait";
+      });
+      if (ready.length >= PIECES[p.type].minUsers) {
+        for (const id of ready) {
+          const other = kidById(park, id)!;
+          other.doing = `On the ${PIECES[p.type].name.toLowerCase()}`;
+          startPlay(park, other, p);
+        }
+        // Partners share one clock so they stay in sync.
+        const shared = Math.max(...ready.map((id) => kidById(park, id)!.frames!.at(-1)!.at));
+        for (const id of ready) {
+          const other = kidById(park, id)!;
+          const fr = other.frames!;
+          const scale = shared / fr[fr.length - 1].at;
+          other.frames = fr.map((x) => ({ ...x, at: x.at * scale }));
+        }
+      } else if (k.timer > WAIT_FOR_PARTNER_MS) {
+        say(k, "🤷");
+        const p2 = p;
+        releaseKid(park, k);
+        const exit = nearestEdge(p2, { x: k.x, y: k.y });
+        k.x = exit.x;
+        k.y = exit.y;
+        k.idleFor = 600;
+        setState(k, "idle");
+      }
+      break;
+    }
+    case "play": {
+      k.frameT += dt;
+      const p = k.target ? pieceByUid(park, k.target.uid) : null;
+      const f = sampleFrames(k.frames!, k.frameT);
+      const o = oscillate(k, p, f.osc, k.frameT, k.target?.slot ?? 0);
+      k.x = f.x + o.dx;
+      k.y = f.y + o.dy;
+      k.z = Math.max(0, f.z + o.dz);
+      k.pose = f.pose;
+      if (f.done) finishPlay(park, k, ev);
+      break;
+    }
+    case "idle": {
+      k.pose = k.doing === "Resting on the grass" ? "sit" : "stand";
+      if (k.timer >= k.idleFor) {
+        if (k.doing === "Resting on the grass") k.energy = Math.min(1, k.energy + 0.35);
+        setState(k, "choose");
+      }
+      break;
+    }
+    case "leave":
+      goLeave(park, k);
+      break;
+    case "exit": {
+      k.pose = "walk";
+      if (moveAlong(k, dt)) {
+        setState(k, "gone");
+        ev.left++;
+      }
+      break;
+    }
+    case "gone":
+      break;
+  }
+
+  // Snap anyone who drifted onto equipment (while not on it) back to a free tile.
+  if ((k.state === "idle" || k.state === "queue") && !walkable(park, Math.floor(k.x), Math.floor(k.y)) && inBounds(Math.floor(k.x), Math.floor(k.y))) {
+    const free = nearestWalkable(park, Math.floor(k.x), Math.floor(k.y));
+    if (free) {
+      k.x = free.x + 0.5;
+      k.y = free.y + 0.5;
+    }
+  }
+}
+
+// ─── Main step ────────────────────────────────────────────────────────────────
+
+export function step(park: Park, dtIn: number): StepEvents {
+  const dt = Math.min(100, dtIn);
+  park.time += dt;
+  const ev: StepEvents = { smiles: 0, plays: 0, arrived: [], left: 0, unlockable: false };
+  const before = park.smiles;
+
+  for (const p of park.pieces) {
+    if (p.type === "merry" && p.users.some((u) => u !== null && kidById(park, u)?.state === "play")) {
+      p.spin += (dt / 1000) * 1.6;
+    }
+  }
+
+  for (const k of park.kids) stepKid(park, k, dt, ev);
+  park.kids = park.kids.filter((k) => k.state !== "gone");
+
+  // New visitors wander in while there's room.
+  park.spawnT -= dt;
+  if (park.spawnT <= 0) {
+    park.spawnT = between(VISITOR_SPAWN_MS[0], VISITOR_SPAWN_MS[1]);
+    const visitors = park.kids.filter((k) => !k.own).length;
+    if (visitors < maxVisitors(park) && park.kids.length < MAX_KIDS) spawnVisitor(park);
+  }
+
+  for (const f of park.floaters) f.ms += dt;
+  park.floaters = park.floaters.filter((f) => f.ms < 1400);
+
+  ev.unlockable = PIECE_ORDER.some(
+    (t) => !isUnlocked(park, t) && PIECES[t].cost <= park.smiles && PIECES[t].cost > before,
+  );
+  return ev;
+}
+
+// ─── Creating, saving and loading ─────────────────────────────────────────────
+
+export function emptyPark(): Park {
+  return {
+    pieces: [],
+    paths: Array.from({ length: COLS * ROWS }, () => 0),
+    kids: [],
+    smiles: 0,
+    totalSmiles: 0,
+    totalPlays: 0,
+    unlocked: [],
+    nextUid: 1,
+    nextKidId: 1,
+    spawnT: 1200,
+    version: 0,
+    time: 0,
+    floaters: [],
+    occ: new Int32Array(COLS * ROWS),
+  };
+}
+
+/** A small starter park so there's something to play on right away. */
+export function createPark(): Park {
+  const park = emptyPark();
+  // A path from the gate up the middle, then branching left and right.
+  for (let y = 7; y < ROWS; y++) for (const x of [11, 12]) park.paths[idx(x, y)] = 1;
+  for (let x = 6; x <= 17; x++) park.paths[idx(x, 7)] = 1;
+  placePiece(park, "slide", 6, 8, true);
+  placePiece(park, "swings", 15, 8, true);
+  placePiece(park, "sandbox", 8, 4, true);
+  placePiece(park, "bench", 14, 5, true);
+  park.smiles = START_SMILES;
+  park.totalSmiles = START_SMILES;
+  return park;
+}
+
+export interface SavedKid {
+  id: number;
+  name: string;
+  look: KidLook;
+  favorite: PieceId | null;
+}
+
+export interface SavedPark {
+  v: 1 | 2;
+  /** Grid width when saved (v1 parks were 16 wide), for converting path indexes. */
+  cols?: number;
+  pieces: { uid: number; type: PieceId; x: number; y: number }[];
+  /** Painted path tile indexes. */
+  paths: number[];
+  kids: SavedKid[];
+  smiles: number;
+  totalSmiles: number;
+  totalPlays: number;
+  unlocked: PieceId[];
+  lastSeen: number;
+}
+
+export function serialize(park: Park, now: number): SavedPark {
+  return {
+    v: 2,
+    cols: COLS,
+    pieces: park.pieces.map(({ uid, type, x, y }) => ({ uid, type, x, y })),
+    paths: park.paths.flatMap((v, i) => (v ? [i] : [])),
+    kids: park.kids
+      .filter((k) => k.own)
+      .map(({ id, name, look, favorite }) => ({ id, name, look, favorite })),
+    smiles: park.smiles,
+    totalSmiles: park.totalSmiles,
+    totalPlays: park.totalPlays,
+    unlocked: park.unlocked,
+    lastSeen: now,
+  };
+}
+
+export function deserialize(saved: SavedPark): Park {
+  const park = emptyPark();
+  const oldCols = saved.cols ?? 16;
+  for (const i of saved.paths ?? []) {
+    const x = i % oldCols;
+    const y = Math.floor(i / oldCols);
+    if (inBounds(x, y)) park.paths[idx(x, y)] = 1;
+  }
+  park.smiles = saved.smiles ?? 0;
+  park.totalSmiles = saved.totalSmiles ?? park.smiles;
+  park.totalPlays = saved.totalPlays ?? 0;
+  park.unlocked = (saved.unlocked ?? []).filter((t) => t in PIECES);
+  for (const p of saved.pieces ?? []) {
+    if (!(p.type in PIECES) || !canPlace(park, p.type, p.x, p.y)) continue;
+    const d = PIECES[p.type];
+    park.pieces.push({
+      uid: p.uid,
+      type: p.type,
+      x: p.x,
+      y: p.y,
+      users: Array.from({ length: d.capacity }, () => null),
+      queue: [],
+      spin: 0,
+    });
+    park.nextUid = Math.max(park.nextUid, p.uid + 1);
+    rebuildOcc(park);
+  }
+  for (const k of saved.kids ?? []) {
+    addKid(park, { ...k, own: true, inside: true });
+  }
+  return park;
+}
+
+/** Smiles earned while the park was closed (gentler than live play, capped). */
+export function offlineSmiles(park: Park, elapsedMs: number): number {
+  const minutes = Math.min(OFFLINE_CAP_MIN, Math.max(0, elapsedMs / 60000));
+  if (minutes < 2) return 0;
+  const players = park.pieces.filter((p) => PIECES[p.type].kind === "play").length;
+  return Math.floor(minutes * players * OFFLINE_SMILES_PER_PIECE_MIN);
+}
+
+/** The next locked piece, for the "save up for…" hint. */
+export function nextUnlock(park: Park): PieceId | null {
+  return (
+    PIECE_ORDER.filter((t) => !isUnlocked(park, t)).sort((a, b) => PIECES[a].cost - PIECES[b].cost)[0] ?? null
+  );
+}

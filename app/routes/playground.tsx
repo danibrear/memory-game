@@ -1,0 +1,1243 @@
+import {
+  faArrowsUpDownLeftRight,
+  faCheck,
+  faChildren,
+  faDice,
+  faDoorOpen,
+  faExpand,
+  faFaceSmile,
+  faGift,
+  faHandPointer,
+  faHeart,
+  faLock,
+  faMagnifyingGlassMinus,
+  faMagnifyingGlassPlus,
+  faPen,
+  faPlay,
+  faRoad,
+  faTrashCan,
+  faUserPlus,
+  faVolumeHigh,
+  faVolumeXmark,
+  faXmark,
+  type IconDefinition,
+} from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { TextField } from "@mui/material";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  ChoiceGroup,
+  GameShell,
+  getGame,
+  KitButton,
+  KitDialog,
+  Panel,
+  StartScreen,
+  StatPill,
+} from "~/components/game/GameKit";
+import { setMuted, sfx, unlockAudio } from "~/games/playground/audio";
+import {
+  COLS,
+  HAIR_COLORS,
+  HAIR_STYLES,
+  NAME_MAX,
+  PANTS_COLORS,
+  PIECES,
+  PIECE_ORDER,
+  ROWS,
+  SHIRT_COLORS,
+  SKIN_TONES,
+  type HairStyle,
+  type KidLook,
+  type PieceId,
+} from "~/games/playground/config";
+import {
+  addKid,
+  canAfford,
+  createPark,
+  deserialize,
+  inBounds,
+  inRect,
+  isUnlocked,
+  kidById,
+  maxVisitors,
+  movePiece,
+  nextUnlock,
+  offlineSmiles,
+  pieceAt,
+  pieceByUid,
+  placePiece,
+  randomLook,
+  rectOf,
+  removeInRect,
+  removePiece,
+  sendHome,
+  serialize,
+  setPath,
+  step,
+  unlock,
+  type Park,
+  type Rect,
+  type SavedPark,
+} from "~/games/playground/engine";
+import {
+  drawKidPortrait,
+  drawPieceIcon,
+  drawScene,
+  kidAtPoint,
+  toTile,
+  VIEW_H,
+  VIEW_W,
+  type Overlay,
+} from "~/games/playground/render";
+import { getStoredData, setStoredData } from "~/storage";
+import playgroundStyles from "~/styles/playground.css?url";
+import type { Route } from "./+types/playground";
+
+export const links: Route.LinksFunction = () => [{ rel: "stylesheet", href: playgroundStyles }];
+
+export function meta({}: Route.MetaArgs) {
+  return [
+    { title: "Playground Pals - Games by DaniB" },
+    {
+      name: "description",
+      content: "Design your own playground, add kids, and watch them run, climb, swing and slide!",
+    },
+  ];
+}
+
+const STORAGE_KEY = "playground-pals";
+const DEFAULT_NAME = "Playground Pals";
+/** Space taken by the nav, HUD, tools and tray around the park. */
+const RESERVED_HEIGHT = 330;
+/** Tile size we aim for at the starting zoom, in CSS pixels. */
+const COMFY_TILE = 40;
+const MAX_ZOOM = 3;
+
+interface Saved {
+  park: SavedPark | null;
+  muted: boolean;
+  name: string;
+}
+
+type Tool =
+  | { kind: "look" }
+  | { kind: "piece"; type: PieceId }
+  | { kind: "path" }
+  | { kind: "move" }
+  | { kind: "remove" };
+
+interface Draft {
+  /** Editing an existing kid, or null for a new one. */
+  id: number | null;
+  name: string;
+  look: KidLook;
+  favorite: PieceId | null;
+}
+
+function cx(...parts: (string | false | null | undefined)[]) {
+  return parts.filter(Boolean).join(" ");
+}
+
+const HINTS: Record<Tool["kind"], string> = {
+  look: "Tap a kid to say hi. Drag to look around, and pinch or use the + and − buttons to zoom.",
+  piece: "Tap the grass to build one. Tap it again in the tray when you're done.",
+  path: "Tap or drag to draw paths for free. Kids love walking on them! Tap a path to erase it.",
+  move: "Tap something to pick it up, then tap where it should go. Moving is free.",
+  remove: "Tap something to take it away, or drag a box to clear lots at once. You get half its smiles back.",
+};
+
+// ─── Small pieces of UI ───────────────────────────────────────────────────────
+
+function PieceIcon({ type, size = 56 }: { type: PieceId; size?: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    c.width = size * dpr;
+    c.height = size * dpr;
+    const ctx = c.getContext("2d")!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawPieceIcon(ctx, type, size);
+  }, [type, size]);
+  return <canvas ref={ref} style={{ width: size, height: size }} aria-hidden />;
+}
+
+function KidPortrait({ look, size = 120 }: { look: KidLook; size?: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    c.width = size * dpr;
+    c.height = size * dpr;
+    const ctx = c.getContext("2d")!;
+    let raf = 0;
+    const tick = (t: number) => {
+      drawKidPortrait(ctx, look, size, dpr, t);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [look, size]);
+  return <canvas ref={ref} style={{ width: size, height: size }} aria-hidden />;
+}
+
+function Swatches({
+  label,
+  colors,
+  value,
+  onChange,
+}: {
+  label: string;
+  colors: readonly string[];
+  value: string;
+  onChange: (c: string) => void;
+}) {
+  return (
+    <div className="pg-field">
+      <span className="pg-field-label">{label}</span>
+      <div className="pg-swatches" role="radiogroup" aria-label={label}>
+        {colors.map((c) => (
+          <button
+            key={c}
+            type="button"
+            role="radio"
+            aria-checked={c === value}
+            aria-label={`${label} ${c}`}
+            className={cx("pg-swatch", c === value && "is-on")}
+            style={{ "--sw": c } as CSSProperties}
+            onClick={() => onChange(c)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ToolButton({
+  icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: IconDefinition;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className={cx("pg-tool", active && "is-on")} aria-pressed={active} onClick={onClick}>
+      <FontAwesomeIcon icon={icon} />
+      <span>{label}</span>
+    </button>
+  );
+}
+
+// ─── Page ─────────────────────────────────────────────────────────────────────
+
+export default function PlaygroundPals() {
+  const game = getGame("playground");
+
+  const [started, setStarted] = useState(false);
+  const [muted, setMutedState] = useState(false);
+  const [parkName, setParkName] = useState(DEFAULT_NAME);
+  const [tool, setTool] = useState<Tool>({ kind: "look" });
+  const [frame, setFrame] = useState({ w: 0, h: 0, fit: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [removeAsk, setRemoveAsk] = useState<{ rect: Rect; pieces: number; paths: number; refund: number } | null>(null);
+  const [hud, setHud] = useState({ smiles: 0, kids: 0, own: 0 });
+  const [selectedKid, setSelectedKid] = useState<number | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [unlockAsk, setUnlockAsk] = useState<PieceId | null>(null);
+  const [away, setAway] = useState<{ smiles: number; hours: number } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [, setTick] = useState(0);
+
+  const parkRef = useRef<Park | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<Overlay>({ kind: "none" });
+  const toolRef = useRef<Tool>(tool);
+  const selectedRef = useRef<number | null>(null);
+  const nameRef = useRef(parkName);
+  const mutedRef = useRef(muted);
+  const camRef = useRef({ x: 0, y: 0 });
+  const zoomReady = useRef(false);
+  /** Fingers / mouse currently down on the park, in view pixels. */
+  const pointers = useRef(new Map<number, { vx: number; vy: number }>());
+  /** What the current press is doing. */
+  const gesture = useRef<{
+    down: boolean;
+    pathMode: boolean | null;
+    picked: { uid: number; dx: number; dy: number; fromX: number; fromY: number } | null;
+    boxFrom: { x: number; y: number } | null;
+    lookFrom: { vx: number; vy: number; panning: boolean } | null;
+    pinch: { dist: number; mid: { x: number; y: number }; zoom: number } | null;
+  }>({ down: false, pathMode: null, picked: null, boxFrom: null, lookFrom: null, pinch: null });
+
+  toolRef.current = tool;
+  selectedRef.current = selectedKid;
+  nameRef.current = parkName;
+  mutedRef.current = muted;
+
+  const showToast = (text: string) => setToast({ id: Date.now(), text });
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // ── Saving ──
+  const save = useCallback(() => {
+    const park = parkRef.current;
+    const data: Saved = {
+      park: park ? serialize(park, Date.now()) : null,
+      muted: mutedRef.current,
+      name: nameRef.current,
+    };
+    setStoredData(STORAGE_KEY, data);
+  }, []);
+
+  // ── Load (client only) ──
+  useEffect(() => {
+    const stored = getStoredData(STORAGE_KEY) as Partial<Saved> | null;
+    if (stored?.muted) {
+      setMutedState(true);
+      setMuted(true);
+    }
+    if (stored?.name) setParkName(stored.name);
+    let park: Park;
+    if (stored?.park) {
+      park = deserialize(stored.park);
+      const elapsed = Date.now() - (stored.park.lastSeen ?? Date.now());
+      const gain = offlineSmiles(park, elapsed);
+      if (gain > 0) {
+        park.smiles += gain;
+        park.totalSmiles += gain;
+        setAway({ smiles: gain, hours: elapsed / 3600000 });
+      }
+    } else {
+      park = createPark();
+    }
+    parkRef.current = park;
+    setHud({ smiles: park.smiles, kids: park.kids.length, own: park.kids.filter((k) => k.own).length });
+  }, []);
+
+  useEffect(() => {
+    const onHide = () => save();
+    const onVis = () => document.visibilityState === "hidden" && save();
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVis);
+    const every = window.setInterval(save, 5000);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVis);
+      clearInterval(every);
+      save();
+    };
+  }, [save]);
+
+  // ── Sizing & camera ──
+  const measure = useCallback(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const w = box.clientWidth;
+    const h = Math.max(280, window.innerHeight - RESERVED_HEIGHT);
+    const fit = Math.min(w / VIEW_W, h / VIEW_H);
+    setFrame({ w, h, fit });
+  }, []);
+
+  useEffect(() => {
+    if (!started) return;
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (boxRef.current) ro.observe(boxRef.current);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [started, measure]);
+
+  const cellFor = (z: number) => Math.max(14, Math.round(frame.fit * z));
+  const cell = cellFor(zoom);
+  const view = {
+    w: Math.floor(Math.min(frame.w, VIEW_W * cell)),
+    h: Math.floor(Math.min(frame.h, VIEW_H * cell)),
+  };
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const cellRef = useRef(cell);
+  cellRef.current = cell;
+
+  const clampCam = (c: { x: number; y: number }, s: number, v = viewRef.current) => ({
+    x: Math.max(0, Math.min(VIEW_W * s - v.w, c.x)),
+    y: Math.max(0, Math.min(VIEW_H * s - v.h, c.y)),
+  });
+
+  // Pick a comfy starting zoom (kids big enough to tap) and look at the middle.
+  useEffect(() => {
+    if (!started || !frame.fit || zoomReady.current) return;
+    zoomReady.current = true;
+    const z = Math.min(MAX_ZOOM, Math.max(1, COMFY_TILE / frame.fit));
+    setZoom(z);
+    const s = cellFor(z);
+    const v = { w: Math.min(frame.w, VIEW_W * s), h: Math.min(frame.h, VIEW_H * s) };
+    camRef.current = clampCam({ x: (VIEW_W * s - v.w) / 2, y: VIEW_H * s - v.h }, s, v);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started, frame]);
+
+  // Keep the camera inside the world whenever the size changes.
+  useEffect(() => {
+    camRef.current = clampCam(camRef.current, cell, view);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cell, view.w, view.h]);
+
+  /** Zoom keeping the world point under (ax, ay) — view pixels — in place. */
+  const zoomAt = useCallback(
+    (next: number, ax?: number, ay?: number) => {
+      const z = Math.min(MAX_ZOOM, Math.max(1, next));
+      const oldS = cellRef.current;
+      const newS = cellFor(z);
+      const v = viewRef.current;
+      const px = ax ?? v.w / 2;
+      const py = ay ?? v.h / 2;
+      const nv = { w: Math.min(frame.w, VIEW_W * newS), h: Math.min(frame.h, VIEW_H * newS) };
+      const wx = (camRef.current.x + px) / oldS;
+      const wy = (camRef.current.y + py) / oldS;
+      camRef.current = clampCam({ x: wx * newS - px, y: wy * newS - py }, newS, nv);
+      setZoom(z);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [frame],
+  );
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  // Wheel: pinch on a trackpad (ctrl+wheel) zooms; plain scroll pans when zoomed in.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!started || !canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      if (e.ctrlKey) {
+        e.preventDefault();
+        zoomAt(zoomRef.current * Math.exp(-e.deltaY * 0.01), e.clientX - rect.left, e.clientY - rect.top);
+        return;
+      }
+      const s = cellRef.current;
+      const v = viewRef.current;
+      const canPanX = VIEW_W * s > v.w + 1;
+      const canPanY = VIEW_H * s > v.h + 1;
+      if (!canPanX && !canPanY) return;
+      const before = camRef.current;
+      const after = clampCam({ x: before.x + e.deltaX, y: before.y + e.deltaY }, s);
+      // Let the page scroll once the park can't scroll any further that way.
+      if (after.x === before.x && after.y === before.y) return;
+      e.preventDefault();
+      camRef.current = after;
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started, zoomAt]);
+
+  // ── Game loop ──
+  useEffect(() => {
+    if (!started) return;
+    const canvas = canvasRef.current;
+    const park = parkRef.current;
+    if (!canvas || !park || !view.w) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = view.w * dpr;
+    canvas.height = view.h * dpr;
+    const ctx = canvas.getContext("2d")!;
+    let raf = 0;
+    let last = performance.now();
+    let lastSmiles = park.smiles;
+    let lastKids = park.kids.length;
+
+    const tick = (t: number) => {
+      const dt = t - last;
+      last = t;
+      const ev = step(park, dt);
+      if (ev.plays) sfx.smile();
+      if (ev.arrived.length) sfx.hello();
+      if (ev.unlockable) showToast("🎁 You can unlock something new!");
+      if (selectedRef.current !== null && !kidById(park, selectedRef.current)) setSelectedKid(null);
+      if (park.smiles !== lastSmiles || park.kids.length !== lastKids) {
+        lastSmiles = park.smiles;
+        lastKids = park.kids.length;
+        setHud({ smiles: park.smiles, kids: park.kids.length, own: park.kids.filter((k) => k.own).length });
+      }
+      drawScene(ctx, park, {
+        s: cell,
+        cam: camRef.current,
+        dpr,
+        t,
+        name: nameRef.current,
+        overlay: overlayRef.current,
+        selectedKid: selectedRef.current,
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [started, cell, view.w, view.h]);
+
+  // The info card re-reads the selected kid a few times a second.
+  useEffect(() => {
+    if (selectedKid === null) return;
+    const id = window.setInterval(() => setTick((n) => n + 1), 400);
+    return () => clearInterval(id);
+  }, [selectedKid]);
+
+  const refreshHud = () => {
+    const park = parkRef.current;
+    if (park) setHud({ smiles: park.smiles, kids: park.kids.length, own: park.kids.filter((k) => k.own).length });
+  };
+
+  // ── Tools ──
+  const chooseTool = (next: Tool) => {
+    unlockAudio();
+    sfx.tap();
+    const same =
+      next.kind === tool.kind && (next.kind !== "piece" || (tool.kind === "piece" && tool.type === next.type));
+    setTool(same ? { kind: "look" } : next);
+    gesture.current.picked = null;
+    overlayRef.current = { kind: "none" };
+    if (next.kind !== "look") setSelectedKid(null);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTool({ kind: "look" });
+        gesture.current.picked = null;
+        overlayRef.current = { kind: "none" };
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const tapPiece = (type: PieceId) => {
+    const park = parkRef.current;
+    if (!park) return;
+    if (isUnlocked(park, type)) {
+      if (!canAfford(park, type) && !(tool.kind === "piece" && tool.type === type)) {
+        sfx.nope();
+        showToast(`You need ${PIECES[type].build - park.smiles} more smiles to build a ${PIECES[type].name}.`);
+      }
+      chooseTool({ kind: "piece", type });
+      return;
+    }
+    unlockAudio();
+    if (park.smiles >= PIECES[type].cost) setUnlockAsk(type);
+    else {
+      sfx.nope();
+      showToast(`Earn ${PIECES[type].cost - park.smiles} more smiles to unlock the ${PIECES[type].name}.`);
+    }
+  };
+
+  const confirmUnlock = () => {
+    const park = parkRef.current;
+    if (!park || !unlockAsk) return;
+    if (unlock(park, unlockAsk)) {
+      sfx.unlock();
+      refreshHud();
+      setTool({ kind: "piece", type: unlockAsk });
+      showToast(`${PIECES[unlockAsk].name} unlocked! Each one costs ${PIECES[unlockAsk].build} smiles to build.`);
+      save();
+    }
+    setUnlockAsk(null);
+  };
+
+  // ── Pointer input on the park ──
+  const pointFrom = (e: { clientX: number; clientY: number }) => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    return { vx: e.clientX - rect.left, vy: e.clientY - rect.top };
+  };
+
+  const tileAt = (vx: number, vy: number) => {
+    const px = vx + camRef.current.x;
+    const py = vy + camRef.current.y;
+    const t = toTile(px, py, cell);
+    return { px, py, x: Math.floor(t.x), y: Math.floor(t.y) };
+  };
+  type Hit = ReturnType<typeof tileAt>;
+
+  /** Top-left tile for a piece centred under the pointer. */
+  const anchorFor = (type: PieceId, x: number, y: number) => {
+    const d = PIECES[type];
+    return { x: x - Math.floor((d.w - 1) / 2), y: y - Math.floor((d.h - 1) / 2) };
+  };
+
+  const updateHover = (p: Hit) => {
+    const park = parkRef.current;
+    if (!park) return;
+    const t = toolRef.current;
+    const g = gesture.current;
+    if (t.kind === "piece") {
+      const a = anchorFor(t.type, p.x, p.y);
+      overlayRef.current = { kind: "place", type: t.type, ...a, afford: canAfford(park, t.type) };
+    } else if (t.kind === "path") {
+      const inside = inBounds(p.x, p.y);
+      const erase = g.pathMode === null ? inside && park.paths[p.y * COLS + p.x] === 1 : !g.pathMode;
+      overlayRef.current = inside ? { kind: "path", x: p.x, y: p.y, erase } : { kind: "none" };
+    } else if (t.kind === "move") {
+      if (g.picked) {
+        const pc = pieceByUid(park, g.picked.uid);
+        if (pc) overlayRef.current = { kind: "place", type: pc.type, x: p.x - g.picked.dx, y: p.y - g.picked.dy, ignoreUid: pc.uid };
+      } else overlayRef.current = { kind: "pick", uid: pieceAt(park, p.x, p.y)?.uid ?? null };
+    } else if (t.kind === "remove") {
+      if (g.boxFrom) {
+        const rect = rectOf(g.boxFrom, p);
+        overlayRef.current = { kind: "box", rect, uids: inRect(park, rect).pieces.map((pc) => pc.uid) };
+      } else overlayRef.current = { kind: "remove", uid: pieceAt(park, p.x, p.y)?.uid ?? null };
+    } else overlayRef.current = { kind: "none" };
+  };
+
+  const paintPath = (x: number, y: number) => {
+    const park = parkRef.current;
+    const g = gesture.current;
+    if (!park || g.pathMode === null) return;
+    if (setPath(park, x, y, g.pathMode)) sfx.path();
+  };
+
+  const dropPicked = (x: number, y: number) => {
+    const park = parkRef.current;
+    const g = gesture.current;
+    if (!park || !g.picked) return;
+    const ok = movePiece(park, g.picked.uid, x - g.picked.dx, y - g.picked.dy);
+    if (ok) {
+      sfx.place();
+      save();
+    } else sfx.nope();
+    g.picked = null;
+  };
+
+  const finishBox = (to: Hit) => {
+    const park = parkRef.current;
+    const g = gesture.current;
+    if (!park || !g.boxFrom) return;
+    const rect = rectOf(g.boxFrom, to);
+    const single = g.boxFrom.x === to.x && g.boxFrom.y === to.y;
+    g.boxFrom = null;
+    if (single) {
+      const pc = pieceAt(park, to.x, to.y);
+      if (pc) {
+        const back = removePiece(park, pc.uid);
+        sfx.remove();
+        if (back > 0) showToast(`+${back} smiles back`);
+        refreshHud();
+        save();
+      }
+      updateHover(to);
+      return;
+    }
+    const found = inRect(park, rect);
+    overlayRef.current = { kind: "box", rect, uids: found.pieces.map((p) => p.uid) };
+    if (!found.pieces.length && !found.paths) {
+      overlayRef.current = { kind: "none" };
+      return;
+    }
+    setRemoveAsk({ rect, pieces: found.pieces.length, paths: found.paths, refund: found.refund });
+  };
+
+  const confirmRemove = () => {
+    const park = parkRef.current;
+    if (!park || !removeAsk) return;
+    removeInRect(park, removeAsk.rect);
+    sfx.remove();
+    if (removeAsk.refund > 0) showToast(`All cleared! +${removeAsk.refund} smiles back`);
+    overlayRef.current = { kind: "none" };
+    refreshHud();
+    save();
+    setRemoveAsk(null);
+  };
+
+  const cancelRemove = () => {
+    overlayRef.current = { kind: "none" };
+    setRemoveAsk(null);
+  };
+
+  const startPinch = () => {
+    const pts = [...pointers.current.values()];
+    const g = gesture.current;
+    g.pinch = {
+      dist: Math.hypot(pts[0].vx - pts[1].vx, pts[0].vy - pts[1].vy) || 1,
+      mid: { x: (pts[0].vx + pts[1].vx) / 2, y: (pts[0].vy + pts[1].vy) / 2 },
+      zoom: zoomRef.current,
+    };
+    // A second finger cancels whatever the first one was doing.
+    g.down = false;
+    g.pathMode = null;
+    g.boxFrom = null;
+    g.lookFrom = null;
+    if (toolRef.current.kind !== "move") overlayRef.current = { kind: "none" };
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    unlockAudio();
+    const park = parkRef.current;
+    if (!park) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const v = pointFrom(e);
+    pointers.current.set(e.pointerId, v);
+    const g = gesture.current;
+    if (pointers.current.size === 2) {
+      startPinch();
+      return;
+    }
+    if (pointers.current.size > 2 || g.pinch) return;
+    const p = tileAt(v.vx, v.vy);
+    g.down = true;
+    const t = toolRef.current;
+
+    if (t.kind === "look") {
+      g.lookFrom = { vx: v.vx, vy: v.vy, panning: false };
+      return;
+    }
+    if (t.kind === "piece") {
+      const a = anchorFor(t.type, p.x, p.y);
+      if (!canAfford(park, t.type)) {
+        sfx.nope();
+        showToast(`You need ${PIECES[t.type].build - park.smiles} more smiles to build a ${PIECES[t.type].name}.`);
+      } else if (placePiece(park, t.type, a.x, a.y)) {
+        sfx.place();
+        refreshHud();
+        save();
+      } else {
+        sfx.nope();
+        showToast("That doesn't fit there. Try an open spot!");
+      }
+      updateHover(p);
+      return;
+    }
+    if (t.kind === "path") {
+      if (!inBounds(p.x, p.y)) return;
+      g.pathMode = park.paths[p.y * COLS + p.x] !== 1;
+      paintPath(p.x, p.y);
+      updateHover(p);
+      return;
+    }
+    if (t.kind === "move") {
+      if (g.picked) {
+        dropPicked(p.x, p.y);
+      } else {
+        const pc = pieceAt(park, p.x, p.y);
+        if (pc) {
+          sfx.tap();
+          g.picked = { uid: pc.uid, dx: p.x - pc.x, dy: p.y - pc.y, fromX: p.x, fromY: p.y };
+        }
+      }
+      updateHover(p);
+      return;
+    }
+    if (t.kind === "remove") {
+      g.boxFrom = {
+        x: Math.max(0, Math.min(COLS - 1, p.x)),
+        y: Math.max(0, Math.min(ROWS - 1, p.y)),
+      };
+      updateHover(p);
+    }
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const v = pointFrom(e);
+    const g = gesture.current;
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, v);
+
+    if (g.pinch && pointers.current.size >= 2) {
+      const pts = [...pointers.current.values()];
+      const dist = Math.hypot(pts[0].vx - pts[1].vx, pts[0].vy - pts[1].vy) || 1;
+      const mid = { x: (pts[0].vx + pts[1].vx) / 2, y: (pts[0].vy + pts[1].vy) / 2 };
+      // Pan with the fingers' midpoint, then zoom around it.
+      camRef.current = clampCam({ x: camRef.current.x - (mid.x - g.pinch.mid.x), y: camRef.current.y - (mid.y - g.pinch.mid.y) }, cellRef.current);
+      g.pinch.mid = mid;
+      zoomAt(g.pinch.zoom * (dist / g.pinch.dist), mid.x, mid.y);
+      return;
+    }
+    if (g.pinch) return;
+
+    const p = tileAt(v.vx, v.vy);
+    const t = toolRef.current.kind;
+    if (t === "look" && g.lookFrom) {
+      const dx = v.vx - g.lookFrom.vx;
+      const dy = v.vy - g.lookFrom.vy;
+      if (!g.lookFrom.panning && Math.hypot(dx, dy) > 6) g.lookFrom.panning = true;
+      if (g.lookFrom.panning) {
+        camRef.current = clampCam({ x: camRef.current.x - dx, y: camRef.current.y - dy }, cellRef.current);
+        g.lookFrom.vx = v.vx;
+        g.lookFrom.vy = v.vy;
+      }
+      return;
+    }
+    if (g.down && t === "path") paintPath(p.x, p.y);
+    if (t !== "look") updateHover(p);
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const v = pointFrom(e);
+    const g = gesture.current;
+    pointers.current.delete(e.pointerId);
+    if (g.pinch) {
+      // Wait until every finger has lifted before taking new input.
+      if (pointers.current.size === 0) g.pinch = null;
+      return;
+    }
+    const park = parkRef.current;
+    const p = tileAt(v.vx, v.vy);
+    const t = toolRef.current.kind;
+    if (t === "look" && g.lookFrom) {
+      if (!g.lookFrom.panning && park) {
+        const kid = kidAtPoint(park, p.px, p.py, cell);
+        if (kid) sfx.tap();
+        setSelectedKid(kid ? kid.id : null);
+      }
+      g.lookFrom = null;
+    }
+    // Dragging a picked-up piece to a new tile drops it there.
+    if (t === "move" && g.picked && g.down && (p.x !== g.picked.fromX || p.y !== g.picked.fromY)) {
+      dropPicked(p.x, p.y);
+      updateHover(p);
+    }
+    if (t === "remove" && g.boxFrom) finishBox(p);
+    if (t === "path" && g.pathMode !== null) save();
+    g.down = false;
+    g.pathMode = null;
+  };
+
+  const onPointerLeave = () => {
+    const t = toolRef.current.kind;
+    if (t === "piece" || (t === "move" && !gesture.current.picked) || (t === "remove" && !gesture.current.boxFrom)) {
+      overlayRef.current = { kind: "none" };
+    }
+  };
+
+  // ── Kids ──
+  const openCreator = (id: number | null = null) => {
+    unlockAudio();
+    const park = parkRef.current;
+    const k = id !== null && park ? kidById(park, id) : null;
+    setDraft(
+      k
+        ? { id: k.id, name: k.name, look: { ...k.look }, favorite: k.favorite }
+        : { id: null, name: "", look: randomLook(), favorite: null },
+    );
+  };
+
+  const saveDraft = () => {
+    const park = parkRef.current;
+    if (!park || !draft) return;
+    const name = draft.name.trim() || "Friend";
+    if (draft.id !== null) {
+      const k = kidById(park, draft.id);
+      if (k) {
+        k.name = name;
+        k.look = draft.look;
+        k.favorite = draft.favorite;
+      }
+    } else {
+      const k = addKid(park, { name, look: draft.look, favorite: draft.favorite, own: true });
+      setSelectedKid(k.id);
+      showToast(`Here comes ${name}!`);
+    }
+    setTool({ kind: "look" });
+    setDraft(null);
+    sfx.hello();
+    save();
+  };
+
+  const sayGoodbye = (id: number) => {
+    const park = parkRef.current;
+    if (!park) return;
+    sendHome(park, id);
+    setDraft(null);
+    setSelectedKid(null);
+    save();
+  };
+
+  const toggleSound = () => {
+    unlockAudio();
+    const next = !muted;
+    setMutedState(next);
+    setMuted(next);
+    mutedRef.current = next;
+    save();
+  };
+
+  const park = parkRef.current;
+
+  // ── Start screen ──
+  if (!started) {
+    return (
+      <GameShell game={game}>
+        <StartScreen game={game} subtitle="Design your own playground, add kids, and watch them play!">
+          <Panel label="How to play">
+            <ol className="pg-how">
+              <li>Pick a slide, swings or more from the tray and tap the grass to build.</li>
+              <li>Add kids and choose how they look. Visitors will wander in too!</li>
+              <li>Every time a kid plays you earn smiles. Spend them to unlock new things.</li>
+            </ol>
+          </Panel>
+          {park && park.totalSmiles > 0 && (
+            <StatPill icon={faFaceSmile} color="#f59e0b" label="Smiles">
+              {park.smiles} smiles saved up
+            </StatPill>
+          )}
+          <div className="dg-row">
+            <KitButton
+              size="lg"
+              icon={faPlay}
+              onClick={() => {
+                unlockAudio();
+                setStarted(true);
+              }}>
+              {park && park.totalPlays > 0 ? "Back to my playground" : "Open the playground"}
+            </KitButton>
+          </div>
+        </StartScreen>
+      </GameShell>
+    );
+  }
+
+  const sel = selectedKid !== null && park ? kidById(park, selectedKid) : null;
+  const upcoming = park ? nextUnlock(park) : null;
+
+  return (
+    <GameShell game={game}>
+      <div className="pg-play">
+        <div className="pg-hud">
+          <StatPill icon={faFaceSmile} color="#f59e0b" label="Smiles">
+            {hud.smiles}
+          </StatPill>
+          <StatPill icon={faChildren} color={game.colors.to} label="Kids in the park" bump={false}>
+            {hud.kids}
+          </StatPill>
+          <button type="button" className="pg-name" onClick={() => setRenaming(parkName)} aria-label="Rename your playground">
+            <span>{parkName}</span>
+            <FontAwesomeIcon icon={faPen} />
+          </button>
+          <KitButton size="sm" icon={faUserPlus} onClick={() => openCreator(null)}>
+            Add a kid
+          </KitButton>
+          <KitButton
+            round
+            variant="neutral"
+            size="sm"
+            icon={muted ? faVolumeXmark : faVolumeHigh}
+            aria-label={muted ? "Turn sound on" : "Turn sound off"}
+            onClick={toggleSound}
+          />
+        </div>
+
+        <div className="pg-board-box" ref={boxRef}>
+          <div className="pg-board" style={{ width: view.w || undefined, height: view.h || undefined }}>
+            <canvas
+              ref={canvasRef}
+              className={cx("pg-canvas", `is-${tool.kind}`)}
+              style={{ width: view.w, height: view.h }}
+              role="img"
+              aria-label={`${parkName}: ${hud.kids} kids playing`}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onPointerLeave={onPointerLeave}
+            />
+            <div className="pg-zoom" role="group" aria-label="Zoom">
+              <button type="button" aria-label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => zoomAt(zoom * 1.25)}>
+                <FontAwesomeIcon icon={faMagnifyingGlassPlus} />
+              </button>
+              <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => zoomAt(zoom / 1.25)}>
+                <FontAwesomeIcon icon={faMagnifyingGlassMinus} />
+              </button>
+              <button type="button" aria-label="Show the whole playground" disabled={zoom <= 1} onClick={() => zoomAt(1)}>
+                <FontAwesomeIcon icon={faExpand} />
+              </button>
+            </div>
+            {toast && (
+              <div key={toast.id} className="pg-toast" role="status">
+                {toast.text}
+              </div>
+            )}
+            {sel && (
+              <div className="pg-kidcard">
+                <div className="pg-kidcard-portrait">
+                  <KidPortrait look={sel.look} size={64} />
+                </div>
+                <div className="pg-kidcard-body">
+                  <strong>{sel.name}</strong>
+                  <span className="pg-kidcard-doing">{sel.doing}</span>
+                  <span className="pg-energy" aria-label={`Energy ${Math.round(sel.energy * 100)}%`}>
+                    <i style={{ width: `${Math.round(sel.energy * 100)}%` }} />
+                  </span>
+                  {sel.favorite && (
+                    <span className="pg-kidcard-fav">
+                      <FontAwesomeIcon icon={faHeart} /> Loves the {PIECES[sel.favorite].name.toLowerCase()}
+                    </span>
+                  )}
+                </div>
+                <div className="pg-kidcard-actions">
+                  {sel.own && (
+                    <KitButton size="sm" variant="neutral" icon={faPen} onClick={() => openCreator(sel.id)}>
+                      Edit
+                    </KitButton>
+                  )}
+                  <KitButton round size="sm" variant="neutral" icon={faXmark} aria-label="Close" onClick={() => setSelectedKid(null)} />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="pg-tools" role="toolbar" aria-label="Tools">
+          <ToolButton icon={faHandPointer} label="Look" active={tool.kind === "look"} onClick={() => chooseTool({ kind: "look" })} />
+          <ToolButton icon={faRoad} label="Paths" active={tool.kind === "path"} onClick={() => chooseTool({ kind: "path" })} />
+          <ToolButton icon={faArrowsUpDownLeftRight} label="Move" active={tool.kind === "move"} onClick={() => chooseTool({ kind: "move" })} />
+          <ToolButton icon={faTrashCan} label="Remove" active={tool.kind === "remove"} onClick={() => chooseTool({ kind: "remove" })} />
+        </div>
+
+        <div className="pg-tray" role="listbox" aria-label="Things to build">
+          {PIECE_ORDER.map((type) => {
+            const d = PIECES[type];
+            const open = park ? isUnlocked(park, type) : d.cost === 0;
+            const active = tool.kind === "piece" && tool.type === type;
+            const affordable = !open && hud.smiles >= d.cost;
+            const poor = open && hud.smiles < d.build;
+            return (
+              <button
+                key={type}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={cx("pg-item", active && "is-on", !open && "is-locked", affordable && "is-ready", poor && "is-poor")}
+                style={{ "--item": d.color } as CSSProperties}
+                title={open ? `${d.blurb} Costs ${d.build} smiles to build.` : `${d.blurb} Unlock for ${d.cost} smiles, then ${d.build} each.`}
+                onClick={() => tapPiece(type)}>
+                <PieceIcon type={type} />
+                <span className="pg-item-name">{d.name}</span>
+                {open ? (
+                  <span className="pg-item-price" aria-label={`Costs ${d.build} smiles`}>
+                    <FontAwesomeIcon icon={faFaceSmile} /> {d.build}
+                  </span>
+                ) : (
+                  <span className="pg-item-cost" aria-label={`Unlock for ${d.cost} smiles`}>
+                    <FontAwesomeIcon icon={affordable ? faGift : faLock} /> {d.cost}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="pg-hint">
+          {HINTS[tool.kind]}
+          {park && upcoming && tool.kind === "look" && (
+            <>
+              {" "}
+              Next unlock: <strong>{PIECES[upcoming].name}</strong> at {PIECES[upcoming].cost} smiles.
+            </>
+          )}
+          {park && tool.kind === "look" && (
+            <span className="pg-sub">
+              {" "}
+              Up to {maxVisitors(park)} visitors come by. More fun stuff brings more friends!
+            </span>
+          )}
+        </p>
+      </div>
+
+      {/* ── Kid creator ── */}
+      <KitDialog
+        game={game}
+        open={draft !== null}
+        onClose={() => setDraft(null)}
+        icon={faUserPlus}
+        title={draft?.id != null ? `Edit ${draft.name || "kid"}` : "Add a kid"}
+        className="pg-creator">
+        {draft && (
+          <div className="pg-creator-body">
+            <div className="pg-creator-preview">
+              <KidPortrait look={draft.look} size={132} />
+              <KitButton
+                size="sm"
+                variant="neutral"
+                icon={faDice}
+                onClick={() => {
+                  sfx.tap();
+                  setDraft({ ...draft, look: randomLook() });
+                }}>
+                Surprise me
+              </KitButton>
+            </div>
+            <div className="pg-creator-fields">
+              <TextField
+                label="Name"
+                size="small"
+                value={draft.name}
+                autoFocus
+                slotProps={{ htmlInput: { maxLength: NAME_MAX } }}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveDraft();
+                }}
+              />
+              <Swatches label="Skin" colors={SKIN_TONES} value={draft.look.skin} onChange={(skin) => setDraft({ ...draft, look: { ...draft.look, skin } })} />
+              <div className="pg-field">
+                <span className="pg-field-label">Hair</span>
+                <ChoiceGroup<HairStyle>
+                  label="Hair style"
+                  options={HAIR_STYLES.map((h) => ({ value: h.id, label: h.label }))}
+                  value={draft.look.hairStyle}
+                  onChange={(hairStyle) => setDraft({ ...draft, look: { ...draft.look, hairStyle } })}
+                />
+              </div>
+              <Swatches label="Hair color" colors={HAIR_COLORS} value={draft.look.hair} onChange={(hair) => setDraft({ ...draft, look: { ...draft.look, hair } })} />
+              <Swatches label="Shirt" colors={SHIRT_COLORS} value={draft.look.shirt} onChange={(shirt) => setDraft({ ...draft, look: { ...draft.look, shirt } })} />
+              <Swatches label="Pants" colors={PANTS_COLORS} value={draft.look.pants} onChange={(pants) => setDraft({ ...draft, look: { ...draft.look, pants } })} />
+              <div className="pg-field">
+                <span className="pg-field-label">Favorite thing</span>
+                <div className="pg-favs">
+                  {PIECE_ORDER.filter((t) => PIECES[t].kind === "play").map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={cx("pg-fav", draft.favorite === t && "is-on")}
+                      aria-pressed={draft.favorite === t}
+                      onClick={() => setDraft({ ...draft, favorite: draft.favorite === t ? null : t })}>
+                      <PieceIcon type={t} size={30} />
+                      {PIECES[t].name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="dg-row pg-creator-actions">
+          {draft?.id != null && (
+            <KitButton variant="danger" icon={faDoorOpen} onClick={() => sayGoodbye(draft.id!)}>
+              Say goodbye
+            </KitButton>
+          )}
+          <KitButton icon={faCheck} onClick={saveDraft}>
+            {draft?.id != null ? "Save" : "Add to playground"}
+          </KitButton>
+        </div>
+      </KitDialog>
+
+      {/* ── Unlock ── */}
+      <KitDialog
+        game={game}
+        open={unlockAsk !== null}
+        onClose={() => setUnlockAsk(null)}
+        icon={faGift}
+        title={unlockAsk ? `Unlock the ${PIECES[unlockAsk].name}?` : ""}>
+        {unlockAsk && (
+          <>
+            <div className="pg-unlock-art">
+              <PieceIcon type={unlockAsk} size={110} />
+            </div>
+            <p className="pg-dialog-text">
+              {PIECES[unlockAsk].blurb} Unlocking costs <strong>{PIECES[unlockAsk].cost} smiles</strong> (you have{" "}
+              {hud.smiles}), then each one you build costs {PIECES[unlockAsk].build}.
+            </p>
+            <div className="dg-row">
+              <KitButton variant="neutral" onClick={() => setUnlockAsk(null)}>
+                Not yet
+              </KitButton>
+              <KitButton icon={faGift} onClick={confirmUnlock}>
+                Unlock it!
+              </KitButton>
+            </div>
+          </>
+        )}
+      </KitDialog>
+
+      {/* ── Clear a box ── */}
+      <KitDialog game={game} open={removeAsk !== null} onClose={cancelRemove} icon={faTrashCan} title="Clear this area?">
+        {removeAsk && (
+          <>
+            <p className="pg-dialog-text">
+              {[
+                removeAsk.pieces ? `${removeAsk.pieces} thing${removeAsk.pieces === 1 ? "" : "s"}` : "",
+                removeAsk.paths ? `${removeAsk.paths} path tile${removeAsk.paths === 1 ? "" : "s"}` : "",
+              ]
+                .filter(Boolean)
+                .join(" and ")}{" "}
+              will be taken away.
+              {removeAsk.refund > 0 && (
+                <>
+                  {" "}
+                  You'll get <strong>{removeAsk.refund} smiles</strong> back.
+                </>
+              )}
+            </p>
+            <div className="dg-row">
+              <KitButton variant="neutral" onClick={cancelRemove}>
+                Keep them
+              </KitButton>
+              <KitButton variant="danger" icon={faTrashCan} onClick={confirmRemove}>
+                Clear it
+              </KitButton>
+            </div>
+          </>
+        )}
+      </KitDialog>
+
+      {/* ── Welcome back ── */}
+      <KitDialog game={game} open={away !== null} onClose={() => setAway(null)} icon={faFaceSmile} title="Welcome back!">
+        {away && (
+          <>
+            <p className="pg-dialog-text">
+              Kids kept playing while you were away
+              {away.hours >= 1 ? ` (${Math.round(away.hours)} hour${Math.round(away.hours) === 1 ? "" : "s"})` : ""}. You
+              earned <strong>{away.smiles} smiles</strong>!
+            </p>
+            <div className="dg-row">
+              <KitButton icon={faCheck} onClick={() => setAway(null)}>
+                Yay!
+              </KitButton>
+            </div>
+          </>
+        )}
+      </KitDialog>
+
+      {/* ── Rename ── */}
+      <KitDialog game={game} open={renaming !== null} onClose={() => setRenaming(null)} icon={faPen} title="Name your playground">
+        {renaming !== null && (
+          <>
+            <TextField
+              label="Playground name"
+              size="small"
+              value={renaming}
+              autoFocus
+              fullWidth
+              slotProps={{ htmlInput: { maxLength: 24 } }}
+              onChange={(e) => setRenaming(e.target.value)}
+            />
+            <div className="dg-row" style={{ marginTop: 16 }}>
+              <KitButton
+                icon={faCheck}
+                onClick={() => {
+                  const n = renaming.trim() || DEFAULT_NAME;
+                  setParkName(n);
+                  nameRef.current = n;
+                  setRenaming(null);
+                  save();
+                }}>
+                Save
+              </KitButton>
+            </div>
+          </>
+        )}
+      </KitDialog>
+    </GameShell>
+  );
+}

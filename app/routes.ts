@@ -14,4 +14,5 @@ export default [
   route("/arrows", "routes/arrows.tsx"),
   route("/munch", "routes/munch.tsx"),
   route("/eggs", "routes/eggs.tsx"),
+  route("/playground", "routes/playground.tsx"),
 ] satisfies RouteConfig;

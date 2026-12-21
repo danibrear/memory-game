@@ -2,6 +2,7 @@ import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import {
   faArrowRight,
   faBrain,
+  faChildren,
   faCircle,
   faCircleDot,
   faCookieBite,
@@ -60,6 +61,17 @@ export interface Game {
 }
 
 export const GAMES: Game[] = [
+  {
+    id: "playground",
+    name: "Playground Pals",
+    path: "/playground",
+    description: "Design your own playground, add kids, and watch them climb, swing and slide!",
+    icon: faChildren,
+    category: "creative",
+    colors: { from: "#fdba74", to: "#ea580c" },
+    players: "1 player",
+    isNew: true,
+  },
   {
     id: "eggs",
     name: "Sneaky Eggs",
