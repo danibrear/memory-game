@@ -12,6 +12,7 @@ import {
   faGift,
   faHandPointer,
   faHeart,
+  faRotateLeft,
   faEnvelope,
   faIceCream,
   faMagnifyingGlass,
@@ -91,7 +92,12 @@ import {
   placePiece,
   randomLook,
   callTruck,
+  canPlace,
   closeTruck,
+  restoreLayout,
+  sameLayout,
+  snapshotLayout,
+  type Layout,
   findToys,
   finishPuzzle,
   lostKid,
@@ -184,12 +190,15 @@ function cx(...parts: (string | false | null | undefined)[]) {
 
 const HINTS: Record<Tool["kind"], string> = {
   look: "Tap a kid to say hi. Drag to look around, and pinch or use the + and − buttons to zoom.",
-  piece: "Tap the grass to build one. Tap it again in the tray when you're done.",
-  path: "Tap or drag to draw paths for free. Kids love walking on them! Tap a path to erase it.",
+  piece: "Click the grass to build one. Click it again in the tray when you're done.",
+  path: "Tap or drag to draw paths for free. Kids love walking on them! To erase a path, use Remove.",
   move: "Tap something to pick it up, then tap where it should go. Moving is free.",
-  remove: "Tap something to take it away, or drag a box to clear lots at once. You get half its smiles back.",
+  remove: "Tap something or a path to take it away, or drag a box to clear lots at once. You get half its smiles back.",
   land: "Tap a yellow plot next to your park to buy it and make your playground bigger!",
 };
+
+/** On touch screens there's no hover, so building shows a preview first. */
+const TOUCH_PIECE_HINT = "Tap where it should go to see it there, then press Build. Drag to look around.";
 
 // ─── Small pieces of UI ───────────────────────────────────────────────────────
 
@@ -268,6 +277,15 @@ export default function PlaygroundPals() {
   const [muted, setMutedState] = useState(false);
   const [parkName, setParkName] = useState(DEFAULT_NAME);
   const [tool, setTool] = useState<Tool>({ kind: "look" });
+  /** Last input was a finger or pencil (no hover), so building asks first. */
+  const [touchMode, setTouchMode] = useState(false);
+  /** Touch building: the spot picked, waiting for Build or Cancel. */
+  const [pending, setPendingState] = useState<{ type: PieceId; x: number; y: number } | null>(null);
+  const pendingRef = useRef<{ type: PieceId; x: number; y: number } | null>(null);
+  /** Undo history: how the layout looked before each change, and the smiles it cost or paid. */
+  const undoRef = useRef<{ layout: Layout; delta: number; label: string }[]>([]);
+  const undoStart = useRef<{ layout: Layout; smiles: number; label: string } | null>(null);
+  const [undoCount, setUndoCount] = useState(0);
   const [frame, setFrame] = useState({ w: 0, h: 0, fit: 0 });
   const [zoom, setZoom] = useState(1);
   const [plotAsk, setPlotAsk] = useState<{ cx: number; cy: number; price: number } | null>(null);
@@ -317,7 +335,9 @@ export default function PlaygroundPals() {
     boxFrom: { x: number; y: number } | null;
     lookFrom: { vx: number; vy: number; panning: boolean } | null;
     pinch: { dist: number; mid: { x: number; y: number }; zoom: number } | null;
-  }>({ down: false, pathMode: null, picked: null, boxFrom: null, lookFrom: null, pinch: null });
+    /** Touch building: dragging the preview (ghost) or panning the map. */
+    touchPiece: { vx: number; vy: number; ghost: boolean; offX: number; offY: number; moved: boolean } | null;
+  }>({ down: false, pathMode: null, picked: null, boxFrom: null, lookFrom: null, pinch: null, touchPiece: null });
 
   toolRef.current = tool;
   selectedRef.current = selectedKid;
@@ -744,6 +764,8 @@ export default function PlaygroundPals() {
     // Shopping for land: step back so the plots around the park are in view.
     if (!same && next.kind === "land") focusPark(false, CHUNK);
     gesture.current.picked = null;
+    pendingRef.current = null;
+    setPendingState(null);
     overlayRef.current = { kind: "none" };
     if (next.kind !== "look") setSelectedKid(null);
   };
@@ -753,7 +775,13 @@ export default function PlaygroundPals() {
       if (e.key === "Escape") {
         setTool({ kind: "look" });
         gesture.current.picked = null;
+        pendingRef.current = null;
+        setPendingState(null);
         overlayRef.current = { kind: "none" };
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !(e.target instanceof HTMLInputElement)) {
+        e.preventDefault();
+        undoKey.current();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -812,6 +840,77 @@ export default function PlaygroundPals() {
     return { x: x - Math.floor((d.w - 1) / 2), y: y - Math.floor((d.h - 1) / 2) };
   };
 
+  // ── Undo ──
+  const undoKey = useRef(() => {});
+  const beginUndo = (label: string) => {
+    const park = parkRef.current;
+    if (park) undoStart.current = { layout: snapshotLayout(park), smiles: park.smiles, label };
+  };
+  /** Keep the change in the undo history if anything actually changed. */
+  const commitUndo = (countSmiles = true) => {
+    const park = parkRef.current;
+    const b = undoStart.current;
+    undoStart.current = null;
+    if (!park || !b || sameLayout(b.layout, snapshotLayout(park))) return;
+    undoRef.current.push({ layout: b.layout, delta: countSmiles ? park.smiles - b.smiles : 0, label: b.label });
+    if (undoRef.current.length > 40) undoRef.current.shift();
+    setUndoCount(undoRef.current.length);
+  };
+  const undo = () => {
+    const park = parkRef.current;
+    const last = undoRef.current.pop();
+    setUndoCount(undoRef.current.length);
+    if (!park || !last) return;
+    restoreLayout(park, last.layout);
+    // Building cost smiles (negative delta) comes back in full; refunds are taken back.
+    park.smiles = Math.max(0, park.smiles - last.delta);
+    gesture.current.picked = null;
+    sfx.remove();
+    showToast(`↩️ Undid ${last.label}`);
+    refreshHud();
+    save();
+  };
+
+  undoKey.current = undo;
+
+  // ── Building ──
+  const buildAt = (type: PieceId, x: number, y: number) => {
+    const park = parkRef.current;
+    if (!park) return false;
+    if (!canAfford(park, type)) {
+      sfx.nope();
+      showToast(`You need ${PIECES[type].build - park.smiles} more smiles to build a ${PIECES[type].name}.`);
+      return false;
+    }
+    beginUndo(`the ${PIECES[type].name.toLowerCase()}`);
+    const ok = placePiece(park, type, x, y);
+    commitUndo();
+    if (!ok) {
+      sfx.nope();
+      showToast("That doesn't fit there. Try an open spot!");
+      return false;
+    }
+    sfx.place();
+    refreshHud();
+    save();
+    return true;
+  };
+
+  const setPending = (next: { type: PieceId; x: number; y: number } | null) => {
+    const park = parkRef.current;
+    pendingRef.current = next;
+    setPendingState(next);
+    overlayRef.current =
+      next && park ? { kind: "place", type: next.type, x: next.x, y: next.y, afford: canAfford(park, next.type) } : { kind: "none" };
+  };
+
+  const confirmPending = () => {
+    const pd = pendingRef.current;
+    if (!pd) return;
+    unlockAudio();
+    if (buildAt(pd.type, pd.x, pd.y)) setPending(null);
+  };
+
   const updateHover = (p: Hit) => {
     const park = parkRef.current;
     if (!park) return;
@@ -822,8 +921,7 @@ export default function PlaygroundPals() {
       overlayRef.current = { kind: "place", type: t.type, ...a, afford: canAfford(park, t.type) };
     } else if (t.kind === "path") {
       const inside = inBounds(p.x, p.y);
-      const erase = g.pathMode === null ? inside && park.paths[p.y * COLS + p.x] === 1 : !g.pathMode;
-      overlayRef.current = inside ? { kind: "path", x: p.x, y: p.y, erase } : { kind: "none" };
+      overlayRef.current = inside ? { kind: "path", x: p.x, y: p.y, erase: false } : { kind: "none" };
     } else if (t.kind === "move") {
       if (g.picked) {
         const pc = pieceByUid(park, g.picked.uid);
@@ -848,7 +946,9 @@ export default function PlaygroundPals() {
     const park = parkRef.current;
     const g = gesture.current;
     if (!park || !g.picked) return;
+    beginUndo("the move");
     const ok = movePiece(park, g.picked.uid, x - g.picked.dx, y - g.picked.dy);
+    commitUndo();
     if (ok) {
       sfx.place();
       save();
@@ -866,10 +966,18 @@ export default function PlaygroundPals() {
     if (single) {
       const pc = pieceAt(park, to.x, to.y);
       if (pc) {
+        beginUndo(`taking away the ${PIECES[pc.type].name.toLowerCase()}`);
         const back = removePiece(park, pc.uid);
+        commitUndo();
         sfx.remove();
         if (back > 0) showToast(`+${back} smiles back`);
         refreshHud();
+        save();
+      } else if (inBounds(to.x, to.y) && park.paths[to.y * COLS + to.x] === 1) {
+        beginUndo("erasing the path");
+        setPath(park, to.x, to.y, false);
+        commitUndo(false);
+        sfx.remove();
         save();
       }
       updateHover(to);
@@ -887,7 +995,9 @@ export default function PlaygroundPals() {
   const confirmRemove = () => {
     const park = parkRef.current;
     if (!park || !removeAsk) return;
+    beginUndo("clearing that area");
     removeInRect(park, removeAsk.rect);
+    commitUndo();
     sfx.remove();
     if (removeAsk.refund > 0) showToast(`All cleared! +${removeAsk.refund} smiles back`);
     overlayRef.current = { kind: "none" };
@@ -985,11 +1095,15 @@ export default function PlaygroundPals() {
     g.pathMode = null;
     g.boxFrom = null;
     g.lookFrom = null;
-    if (toolRef.current.kind !== "move") overlayRef.current = { kind: "none" };
+    g.touchPiece = null;
+    if (pendingRef.current) setPending(pendingRef.current);
+    else if (toolRef.current.kind !== "move") overlayRef.current = { kind: "none" };
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     unlockAudio();
+    const touch = e.pointerType !== "mouse";
+    if (touch !== touchMode) setTouchMode(touch);
     const park = parkRef.current;
     if (!park) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1015,24 +1129,26 @@ export default function PlaygroundPals() {
       return;
     }
     if (t.kind === "piece") {
-      const a = anchorFor(t.type, p.x, p.y);
-      if (!canAfford(park, t.type)) {
-        sfx.nope();
-        showToast(`You need ${PIECES[t.type].build - park.smiles} more smiles to build a ${PIECES[t.type].name}.`);
-      } else if (placePiece(park, t.type, a.x, a.y)) {
-        sfx.place();
-        refreshHud();
-        save();
-      } else {
-        sfx.nope();
-        showToast("That doesn't fit there. Try an open spot!");
+      if (e.pointerType === "mouse") {
+        // A mouse shows the preview on hover, so a click builds right away.
+        const a = anchorFor(t.type, p.x, p.y);
+        buildAt(t.type, a.x, a.y);
+        updateHover(p);
+        return;
       }
-      updateHover(p);
+      // Touch: nothing is built on the way down. Grab the preview to drag it,
+      // or lift without moving to put the preview there.
+      const pd = pendingRef.current;
+      const d = PIECES[t.type];
+      const onGhost = !!pd && pd.type === t.type && p.x >= pd.x && p.x < pd.x + d.w && p.y >= pd.y - 1 && p.y < pd.y + d.h;
+      g.touchPiece = { vx: v.vx, vy: v.vy, ghost: onGhost, offX: onGhost ? p.x - pd!.x : 0, offY: onGhost ? p.y - pd!.y : 0, moved: false };
       return;
     }
     if (t.kind === "path") {
       if (!inBounds(p.x, p.y)) return;
-      g.pathMode = park.paths[p.y * COLS + p.x] !== 1;
+      // The path tool only draws; erasing is the Remove tool's job, so a stray tap can't undo work.
+      g.pathMode = true;
+      beginUndo("the path");
       paintPath(p.x, p.y);
       updateHover(p);
       return;
@@ -1091,6 +1207,26 @@ export default function PlaygroundPals() {
       }
       return;
     }
+    if (t === "piece" && g.touchPiece) {
+      const tp = g.touchPiece;
+      const tl = toolRef.current;
+      if (!tp.moved && Math.hypot(v.vx - tp.vx, v.vy - tp.vy) > 8) tp.moved = true;
+      if (!tp.moved || tl.kind !== "piece") return;
+      if (tp.ghost) {
+        // Slide the preview around under the finger.
+        const nx = p.x - tp.offX;
+        const ny = p.y - tp.offY;
+        const pd = pendingRef.current;
+        if (pd && (pd.x !== nx || pd.y !== ny)) setPending({ type: tl.type, x: nx, y: ny });
+      } else {
+        camRef.current = clampCam({ x: camRef.current.x - (v.vx - tp.vx), y: camRef.current.y - (v.vy - tp.vy) }, cellRef.current);
+        zoomReady.current = true;
+        tp.vx = v.vx;
+        tp.vy = v.vy;
+      }
+      return;
+    }
+    if (e.pointerType !== "mouse" && t === "piece") return;
     if (g.down && t === "path") paintPath(p.x, p.y);
     if (t !== "look") updateHover(p);
   };
@@ -1146,13 +1282,25 @@ export default function PlaygroundPals() {
       updateHover(p);
     }
     if (t === "remove" && g.boxFrom) finishBox(p);
-    if (t === "path" && g.pathMode !== null) save();
+    if (t === "piece" && g.touchPiece) {
+      const tl = toolRef.current;
+      if (!g.touchPiece.moved && tl.kind === "piece") {
+        sfx.tap();
+        setPending({ type: tl.type, ...anchorFor(tl.type, p.x, p.y) });
+      }
+      g.touchPiece = null;
+    }
+    if (t === "path" && g.pathMode !== null) {
+      commitUndo(false);
+      save();
+    }
     g.down = false;
     g.pathMode = null;
   };
 
   const onPointerLeave = () => {
     const t = toolRef.current.kind;
+    if (t === "piece" && pendingRef.current) return;
     if (t === "piece" || (t === "move" && !gesture.current.picked) || (t === "remove" && !gesture.current.boxFrom)) {
       overlayRef.current = { kind: "none" };
     }
@@ -1342,7 +1490,27 @@ export default function PlaygroundPals() {
                 {toast.text}
               </div>
             ) : (
-              tool.kind !== "look" && <div className="pg-tip">{HINTS[tool.kind]}</div>
+              tool.kind !== "look" &&
+              !pending && <div className="pg-tip">{tool.kind === "piece" && touchMode ? TOUCH_PIECE_HINT : HINTS[tool.kind]}</div>
+            )}
+            {pending && park && (
+              <div className="pg-confirm" role="group" aria-label="Build here?">
+                <span className="pg-confirm-text">
+                  {canPlace(park, pending.type, pending.x, pending.y)
+                    ? `Build the ${PIECES[pending.type].name} here?`
+                    : "That doesn't fit there. Drag it to an open spot!"}
+                </span>
+                <KitButton variant="neutral" size="sm" icon={faXmark} onClick={() => setPending(null)}>
+                  Cancel
+                </KitButton>
+                <KitButton
+                  size="sm"
+                  icon={faCheck}
+                  disabled={!canPlace(park, pending.type, pending.x, pending.y) || hud.smiles < PIECES[pending.type].build}
+                  onClick={confirmPending}>
+                  Build · {PIECES[pending.type].build} 😊
+                </KitButton>
+              </div>
             )}
             {sel && (
               <div className="pg-kidcard">
@@ -1380,6 +1548,10 @@ export default function PlaygroundPals() {
           <ToolButton icon={faArrowsUpDownLeftRight} label="Move" active={tool.kind === "move"} onClick={() => chooseTool({ kind: "move" })} />
           <ToolButton icon={faTrashCan} label="Remove" active={tool.kind === "remove"} onClick={() => chooseTool({ kind: "remove" })} />
           <ToolButton icon={faMap} label="Land" active={tool.kind === "land"} onClick={() => chooseTool({ kind: "land" })} />
+          <button type="button" className="pg-tool is-undo" disabled={!undoCount} onClick={undo} aria-label="Undo the last change">
+            <FontAwesomeIcon icon={faRotateLeft} />
+            <span>Undo</span>
+          </button>
         </div>
 
         <div className="pg-tray-wrap">

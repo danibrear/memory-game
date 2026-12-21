@@ -8,6 +8,9 @@ import {
   callTruck,
   closeTruck,
   findToys,
+  restoreLayout,
+  sameLayout,
+  snapshotLayout,
   finishPuzzle,
   lostKid,
   serveKid,
@@ -451,5 +454,41 @@ describe("mail carrier", () => {
     run(park, 20_000);
     expect(park.truck).toBeNull();
     expect(deserialize(JSON.parse(JSON.stringify(serialize(park, 0)))).puzzlesDone).toBe(1);
+  });
+});
+
+describe("safe building", () => {
+  it("keeps paths under equipment, so taking it away brings them back", () => {
+    const park = emptyPark();
+    park.smiles = 1000;
+    for (let x = 0; x < 6; x++) setPath(park, O.x + x, O.y + 2, true);
+    const gym = placePiece(park, "jungle", O.x + 1, O.y + 1)!;
+    expect(park.paths[(O.y + 2) * COLS + O.x + 2]).toBe(1);
+    removePiece(park, gym.uid);
+    expect(park.paths.slice((O.y + 2) * COLS + O.x, (O.y + 2) * COLS + O.x + 6)).toEqual([1, 1, 1, 1, 1, 1]);
+  });
+
+  it("undo puts builds, moves, removals and paths back exactly", () => {
+    const park = emptyPark();
+    park.smiles = 1000;
+    const slide = placePiece(park, "slide", O.x + 2, O.y + 2)!;
+    setPath(park, O.x + 8, O.y + 8, true);
+    const before = snapshotLayout(park);
+
+    placePiece(park, "bench", O.x + 10, O.y + 10);
+    movePiece(park, slide.uid, O.x + 5, O.y + 5);
+    setPath(park, O.x + 9, O.y + 8, true);
+    removeInRect(park, rectOf({ x: O.x + 8, y: O.y + 8 }, { x: O.x + 8, y: O.y + 8 }));
+    expect(sameLayout(before, snapshotLayout(park))).toBe(false);
+
+    addKid(park, { name: "A", look: randomLook(), own: true, inside: true });
+    restoreLayout(park, before);
+    expect(sameLayout(before, snapshotLayout(park))).toBe(true);
+    expect(park.pieces.map((p) => [p.type, p.x, p.y])).toEqual([["slide", O.x + 2, O.y + 2]]);
+    expect(walkable(park, O.x + 10, O.y + 10)).toBe(true);
+    expect(walkable(park, O.x + 2, O.y + 2)).toBe(false);
+    // A restored piece gets a fresh, working seat list.
+    run(park, 30_000);
+    expect(park.totalPlays).toBeGreaterThan(0);
   });
 });

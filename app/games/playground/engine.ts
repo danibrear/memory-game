@@ -484,8 +484,7 @@ export function placePiece(park: Park, type: PieceId, x: number, y: number, free
     spin: 0,
   };
   park.pieces.push(piece);
-  // Paths under equipment are hidden; clear them so the floor stays tidy.
-  for (let ty = y; ty < y + d.h; ty++) for (let tx = x; tx < x + d.w; tx++) park.paths[idx(tx, ty)] = 0;
+  // Paths under equipment stay put, so taking it away again brings them back.
   afterBuild(park);
   return piece;
 }
@@ -567,8 +566,6 @@ export function movePiece(park: Park, uid: number, x: number, y: number): boolea
   evict(park, piece);
   piece.x = x;
   piece.y = y;
-  const d = PIECES[piece.type];
-  for (let ty = y; ty < y + d.h; ty++) for (let tx = x; tx < x + d.w; tx++) park.paths[idx(tx, ty)] = 0;
   afterBuild(park);
   return true;
 }
@@ -581,6 +578,52 @@ export function setPath(park: Park, x: number, y: number, on: boolean): boolean 
   park.paths[idx(x, y)] = v;
   park.version++;
   return true;
+}
+
+// ─── Undo ─────────────────────────────────────────────────────────────────────
+
+/** Where everything stood: enough to put the layout back exactly. */
+export interface Layout {
+  pieces: { uid: number; type: PieceId; x: number; y: number }[];
+  paths: number[];
+}
+
+export function snapshotLayout(park: Park): Layout {
+  return { pieces: park.pieces.map(({ uid, type, x, y }) => ({ uid, type, x, y })), paths: [...park.paths] };
+}
+
+export function sameLayout(a: Layout, b: Layout) {
+  if (a.pieces.length !== b.pieces.length) return false;
+  for (let i = 0; i < a.paths.length; i++) if (a.paths[i] !== b.paths[i]) return false;
+  const m = new Map(a.pieces.map((p) => [p.uid, p]));
+  return b.pieces.every((p) => {
+    const o = m.get(p.uid);
+    return o && o.x === p.x && o.y === p.y && o.type === p.type;
+  });
+}
+
+/** Put pieces and paths back how they were (kids on changed pieces hop off). */
+export function restoreLayout(park: Park, l: Layout) {
+  const want = new Map(l.pieces.map((p) => [p.uid, p]));
+  for (const p of [...park.pieces]) {
+    const w = want.get(p.uid);
+    if (w && w.x === p.x && w.y === p.y) continue;
+    evict(park, p);
+    park.pieces = park.pieces.filter((q) => q !== p);
+  }
+  const have = new Set(park.pieces.map((p) => p.uid));
+  for (const w of l.pieces) {
+    if (have.has(w.uid)) continue;
+    park.pieces.push({
+      ...w,
+      users: Array.from({ length: PIECES[w.type].capacity }, () => null),
+      queue: [],
+      spin: 0,
+    });
+    park.nextUid = Math.max(park.nextUid, w.uid + 1);
+  }
+  for (let i = 0; i < park.paths.length; i++) park.paths[i] = l.paths[i] ?? 0;
+  afterBuild(park);
 }
 
 export function funRating(park: Park) {
